@@ -21,6 +21,8 @@ enum State {
     Working,
     Resting,
     Trimmed,
+    /// Frozen until its terminal gets input.
+    Asleep,
     Game,
     Windows,
     Untouched,
@@ -33,7 +35,7 @@ impl State {
     fn color(self) -> Color32 {
         match self {
             State::Working => ACCENT,
-            State::Resting | State::Trimmed => REST,
+            State::Resting | State::Trimmed | State::Asleep => REST,
             State::Game => GAME,
             State::Windows | State::Untouched | State::Mixed | State::Watched => WINDOWS,
         }
@@ -43,6 +45,7 @@ impl State {
             State::Working => "Working",
             State::Resting => "Resting",
             State::Trimmed => "Trimmed",
+            State::Asleep => "Asleep · wakes when you type",
             State::Game => "Game · gets first pick",
             State::Windows => "Windows",
             State::Untouched => "Never touched",
@@ -67,6 +70,8 @@ struct Tile {
 fn group_state(units: &[&crate::engine::status::UnitStatus]) -> State {
     if units.iter().any(|u| u.phase == Some(Phase::Working)) {
         State::Working
+    } else if !units.is_empty() && units.iter().all(|u| u.asleep) {
+        State::Asleep
     } else if units.iter().any(|u| u.phase == Some(Phase::Resting)) {
         State::Resting
     } else if units.is_empty() {
@@ -211,14 +216,25 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
             continue;
         }
         let share = r / (r + w);
-        let rest_state = if resting.iter().any(|u| u.phase == Some(Phase::Resting)) {
+        let rest_state = if resting.iter().all(|u| u.asleep) {
+            State::Asleep
+        } else if resting.iter().any(|u| u.phase == Some(Phase::Resting)) {
             State::Resting
         } else {
             State::Trimmed
         };
         split.push(Tile {
             key: format!("{}-resting", t.key),
-            title: format!("{} · {} resting", t.title, resting.len()),
+            title: format!(
+                "{} · {} {}",
+                t.title,
+                resting.len(),
+                if rest_state == State::Asleep {
+                    "asleep"
+                } else {
+                    "resting"
+                }
+            ),
             state: rest_state,
             ram_mb: t.ram_mb * share,
             units: resting.iter().map(|u| u.label.clone()).collect(),
@@ -399,7 +415,10 @@ fn fold_small(tiles: &mut Vec<Tile>) {
     for t in tiles.drain(..) {
         let small = t.ram_mb < min || keep.len() >= 11;
         // games and what Rustle rested are the point of the map: they always keep a tile
-        let keep_own = matches!(t.state, State::Game | State::Resting | State::Trimmed);
+        let keep_own = matches!(
+            t.state,
+            State::Game | State::Resting | State::Trimmed | State::Asleep
+        );
         if t.key != "other" && !keep_own && small {
             folded.push(t);
         } else {
@@ -553,7 +572,7 @@ fn tiles_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
 fn paint_tile(ui: &Ui, rect: Rect, t: &Tile, selected: bool, hovered: bool, new: bool, fade: f32) {
     // the colour fades when the state changes: copper rusting to verdigris when an app rests
     let id = ui.scope_id().with(("tile-color", &t.key));
-    if new && matches!(t.state, State::Resting | State::Trimmed) {
+    if new && matches!(t.state, State::Resting | State::Trimmed | State::Asleep) {
         // a group just split off to rest: start it copper so it visibly rusts
         for (n, v) in [("r", ACCENT.r()), ("g", ACCENT.g()), ("b", ACCENT.b())] {
             ui.ctx().animate_value_with_time(id.with(n), v as f32, 0.6);

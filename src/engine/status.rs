@@ -33,6 +33,9 @@ pub struct UnitStatus {
     /// Root process name, for "never rest".
     #[serde(default)]
     pub process: String,
+    /// Frozen until its terminal gets input.
+    #[serde(default)]
+    pub asleep: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -100,6 +103,9 @@ pub struct Touched {
     /// Process creation time, so a recycled pid is never "restored".
     pub created: u64,
     pub priority: u32,
+    /// Frozen by Rustle (an agent asleep): must be resumed exactly once.
+    #[serde(default)]
+    pub suspended: bool,
 }
 
 /// What gaming mode changed, saved as it goes so a crash or reboot can still be undone.

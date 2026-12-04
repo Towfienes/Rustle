@@ -374,7 +374,11 @@ unsafe extern "system" {
         len: u32,
         ret: *mut u32,
     ) -> i32;
+    pub fn NtSuspendProcess(h: HANDLE) -> i32;
+    pub fn NtResumeProcess(h: HANDLE) -> i32;
 }
+
+pub const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
 
 #[link(name = "user32")]
 unsafe extern "system" {

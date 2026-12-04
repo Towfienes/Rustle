@@ -1,6 +1,6 @@
 //! A gaming session: start, tick, restore. This is where the brain's decisions
 //! meet the OS.
-use super::brain::{Action, Brain, Phase, Sample};
+use super::brain::{Action, Brain, Phase, RestLevel, Sample};
 use super::command::Command;
 use super::games::{self, Change, FullscreenWatch, Mode, ModeCtl};
 use super::history::{GameSession, History};
@@ -75,7 +75,22 @@ pub struct Session {
     self_pid: u32,
     /// Nominal CPU clock for cycle-to-time conversion.
     mhz: f64,
+    /// Agents asleep, and the console that wakes each one when it gets input.
+    consoles: HashMap<UnitKey, Console>,
 }
+
+struct Console {
+    pid: u32,
+    created: u64,
+    cycles: u64,
+}
+
+/// Console work that means someone typed, clicked into or resized the terminal. An idle
+/// console measured 0 ms of CPU over 20 s; one keystroke costs far more than this.
+const WAKE_CYCLES: u64 = 300_000;
+
+/// Root CPU (ms/s) above which an agent counts as working: measured idle 2.6-9.1, working ~40.
+const AGENT_BUSY_CPU: f64 = 20.0;
 
 /// CPU cycles to milliseconds of CPU time at the nominal clock.
 fn cycles_to_ms(cycles: u64, mhz: f64) -> f64 {
@@ -119,8 +134,23 @@ impl Session {
             freed_at_start_gb: 0.0,
             self_pid: std::process::id(),
             mhz: system::cpu_mhz(),
+            consoles: HashMap::new(),
             cfg,
         };
+        // agents left asleep by a run that never restored: wake them before anything else
+        let mut woke = false;
+        for t in &mut s.file.touched {
+            if t.suspended {
+                if process::cpu_times(t.pid).is_some_and(|(_, c)| c == t.created) {
+                    process::resume(t.pid);
+                }
+                t.suspended = false;
+                woke = true;
+            }
+        }
+        if woke {
+            s.file.save();
+        }
         // game-mode leftovers from a crash: put them back before starting fresh
         if !s.file.stopped_services.is_empty() || s.file.prev_power_plan.is_some() {
             restore_rest(&s.file);
@@ -503,6 +533,10 @@ impl Session {
                             .is_some_and(|n| any_matches(&self.cfg.busy_markers, n))
                     }),
                     focused: fg.is_some_and(|f| u.pids.contains(&f)),
+                    // agents' terminal UIs hum at 3-9 ms/s when idle and run ~40 when working
+                    busy_cpu: self.cfg.workers[u.key.group]
+                        .per_process
+                        .then(|| self.cfg.busy_cpu_ms_per_sec.max(AGENT_BUSY_CPU)),
                 }
             })
             .collect();
@@ -511,6 +545,9 @@ impl Session {
         self.sample_history(&mem);
         let actions = self.brain.tick(now, &samples, mem.free_gb);
         self.units = units.into_iter().map(|u| (u.key, u)).collect();
+        // an agent that exited takes its sleep with it
+        let units_now = &self.units;
+        self.consoles.retain(|k, _| units_now.contains_key(k));
         let mut changed = false;
         for a in actions {
             changed = true;
@@ -651,6 +688,7 @@ impl Session {
                 pid,
                 created,
                 priority,
+                suspended: false,
             });
         }
     }
@@ -680,6 +718,17 @@ impl Session {
         }
         let mut extra = String::new();
         let group = &self.cfg.workers[k.group];
+        if group.sleeps() && self.sleep_unit(&unit) {
+            extra = ", asleep until you type in its terminal".into();
+            if self.brain.level != RestLevel::Light {
+                // frozen, it cannot pull its memory back: hand it over now
+                self.freed_baseline.get_or_insert(memory::info().free_gb);
+                for &pid in &unit.pids {
+                    process::trim(pid);
+                }
+            }
+        }
+        let group = &self.cfg.workers[k.group];
         if group.per_process && self.cfg.close_idle_language_servers {
             let freed = close_language_servers(&unit, names);
             if freed > 0.0 {
@@ -693,7 +742,79 @@ impl Session {
         ));
     }
 
+    /// Freeze an idle agent's root process. Only when its console is known, so typing in its
+    /// terminal can always wake it; the freeze is written to session.json first.
+    fn sleep_unit(&mut self, unit: &Unit) -> bool {
+        if self.consoles.contains_key(&unit.key) || unit.roots.len() != 1 {
+            return false;
+        }
+        let root = unit.roots[0];
+        let procs = process::snapshot();
+        let created = |pid: u32| process::cpu_times(pid).map(|(_, c)| c);
+        let Some(console) = super::units::console_of(&procs, &created, root) else {
+            return false;
+        };
+        let Some((cycles, con_created)) = process::cpu_cycles(console) else {
+            return false;
+        };
+        self.remember(root);
+        let Some(t) = self.file.touched.iter_mut().find(|t| t.pid == root) else {
+            return false;
+        };
+        t.suspended = true;
+        self.file.save();
+        if !process::suspend(root) {
+            if let Some(t) = self.file.touched.iter_mut().find(|t| t.pid == root) {
+                t.suspended = false;
+            }
+            self.file.save();
+            return false;
+        }
+        self.consoles.insert(
+            unit.key,
+            Console {
+                pid: console,
+                created: con_created,
+                cycles,
+            },
+        );
+        true
+    }
+
+    pub fn has_sleepers(&self) -> bool {
+        !self.consoles.is_empty()
+    }
+
+    /// Wake every sleeping agent whose terminal got input. Cheap: one cycle counter per agent.
+    /// True when one woke (the caller then runs a tick so the status shows it).
+    pub fn poll_consoles(&mut self) -> bool {
+        let mut woke = Vec::new();
+        for (k, c) in &mut self.consoles {
+            match process::cpu_cycles(c.pid) {
+                Some((cy, created)) if created == c.created => {
+                    if cy.saturating_sub(c.cycles) > WAKE_CYCLES {
+                        woke.push(*k);
+                    } else {
+                        c.cycles = cy;
+                    }
+                }
+                // its terminal closed: never leave the agent frozen
+                _ => woke.push(*k),
+            }
+        }
+        let now = self.now();
+        for k in &woke {
+            self.brain.force(*k, Phase::Working, now);
+            self.wake(*k);
+        }
+        if !woke.is_empty() {
+            self.file.save();
+        }
+        !woke.is_empty()
+    }
+
     fn wake(&mut self, k: UnitKey) {
+        self.consoles.remove(&k);
         let Some(unit) = self.units.get(&k).cloned() else {
             return;
         };
@@ -715,6 +836,9 @@ impl Session {
             && t.created != created
         {
             return; // pid was recycled
+        }
+        if original.as_ref().is_some_and(|t| t.suspended) {
+            process::resume(pid);
         }
         let priority = original
             .map(|t| t.priority)
@@ -759,6 +883,7 @@ impl Session {
                 cpu: u.pids.iter().filter_map(|p| cpu.get(p)).sum(),
                 procs: u.pids.len(),
                 process: u.process.clone(),
+                asleep: self.consoles.contains_key(&u.key),
             })
             .collect();
         units.sort_by(|a, b| a.group.cmp(&b.group).then(b.ram_mb.total_cmp(&a.ram_mb)));
@@ -845,6 +970,9 @@ pub fn restore_orphaned() -> bool {
     };
     for t in &file.touched {
         if process::cpu_times(t.pid).is_some_and(|(_, c)| c == t.created) {
+            if t.suspended {
+                process::resume(t.pid);
+            }
             process::set_priority(t.pid, t.priority);
             process::set_eco_qos(t.pid, false);
             process::set_memory_priority(t.pid, false);
