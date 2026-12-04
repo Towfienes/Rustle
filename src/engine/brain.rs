@@ -1,0 +1,352 @@
+//! When to rest, wake and trim each worker unit. Pure: time and measurements come in,
+//! actions come out, so the whole policy is unit-tested.
+//!
+//! Policy (agreed with the user):
+//! * busy = in focus, running a build/test, or using CPU on average over the last
+//!   ~30 s. Busy units are never touched.
+//! * quiet for `idle_secs` in a row -> Rest: below-normal priority, EcoQoS, low memory
+//!   priority. Pages stay in RAM, so switching back is instant.
+//! * Trim (push pages out of RAM) only while free RAM is under the floor, longest-idle
+//!   unit first, one per cooldown, after first trying the cheap standby purge.
+//! * Any sign of activity -> Wake: everything back the way it was.
+//!
+//! Why an average: measured on a real machine, an idle Claude Code session still
+//! redraws now and then (single ticks up to ~15 ms/s), while a working one, even
+//! one just waiting on the model with its spinner running, stays at 20-30 ms/s
+//! tick after tick. A 30 s mean separates the two; a single tick does not.
+use super::units::UnitKey;
+use std::collections::{HashMap, VecDeque};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Phase {
+    Working,
+    Resting,
+    Trimmed,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Sample {
+    pub key: UnitKey,
+    pub idle_secs: u64,
+    /// CPU of the root process(es), ms per second. None on the first tick (no baseline yet).
+    pub root_cpu: Option<f64>,
+    /// CPU of the whole unit, ms per second.
+    pub tree_cpu: Option<f64>,
+    pub has_busy_marker: bool,
+    pub focused: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Rest(UnitKey),
+    Wake(UnitKey),
+    Trim(UnitKey),
+    PurgeStandby,
+}
+
+#[derive(Clone, Debug)]
+pub struct Track {
+    pub phase: Phase,
+    pub last_active: u64,
+    recent: VecDeque<(f64, f64)>,
+}
+
+impl Track {
+    fn mean(&self) -> (f64, f64) {
+        if self.recent.is_empty() {
+            return (0.0, 0.0);
+        }
+        let n = self.recent.len() as f64;
+        let (r, t) = self
+            .recent
+            .iter()
+            .fold((0.0, 0.0), |a, s| (a.0 + s.0, a.1 + s.1));
+        (r / n, t / n)
+    }
+}
+
+pub struct Brain {
+    pub tracks: HashMap<UnitKey, Track>,
+    pub busy_cpu: f64,
+    pub floor_gb: f64,
+    last_purge: Option<u64>,
+    last_trim: Option<u64>,
+}
+
+/// Seconds between standby purges and between unit trims.
+pub const PURGE_COOLDOWN: u64 = 60;
+pub const TRIM_COOLDOWN: u64 = 15;
+/// The tree may hum (MCP servers, helpers) far more than the root before it counts.
+pub const TREE_FACTOR: f64 = 10.0;
+/// Ticks in the CPU average (6 x 5 s = 30 s).
+pub const WINDOW: usize = 6;
+
+impl Brain {
+    pub fn new(busy_cpu: f64, floor_gb: f64) -> Brain {
+        Brain {
+            tracks: HashMap::new(),
+            busy_cpu,
+            floor_gb,
+            last_purge: None,
+            last_trim: None,
+        }
+    }
+
+    /// One tick. `samples` covers every unit alive right now; units that vanished are forgotten.
+    pub fn tick(&mut self, now: u64, samples: &[Sample], free_gb: f64) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let alive: Vec<UnitKey> = samples.iter().map(|s| s.key).collect();
+        self.tracks.retain(|k, _| alive.contains(k));
+        let busy_cpu = self.busy_cpu;
+
+        for s in samples {
+            let track = self.tracks.entry(s.key).or_insert(Track {
+                phase: Phase::Working,
+                last_active: now,
+                recent: VecDeque::with_capacity(WINDOW),
+            });
+            if let (Some(r), Some(t)) = (s.root_cpu, s.tree_cpu) {
+                if track.recent.len() == WINDOW {
+                    track.recent.pop_front();
+                }
+                track.recent.push_back((r, t));
+            }
+            let (root, tree) = track.mean();
+            let cpu_busy = root > busy_cpu || tree > busy_cpu * TREE_FACTOR;
+            // focus and builds count at once; CPU by its 30 s average
+            let active = s.focused || s.has_busy_marker || cpu_busy;
+            if active {
+                track.last_active = now;
+                if track.phase != Phase::Working {
+                    track.phase = Phase::Working;
+                    actions.push(Action::Wake(s.key));
+                }
+            } else if track.phase == Phase::Working
+                && now.saturating_sub(track.last_active) >= s.idle_secs
+            {
+                track.phase = Phase::Resting;
+                actions.push(Action::Rest(s.key));
+            }
+        }
+
+        if free_gb < self.floor_gb {
+            let purge_ready = self
+                .last_purge
+                .is_none_or(|t| now.saturating_sub(t) >= PURGE_COOLDOWN);
+            let trim_ready = self
+                .last_trim
+                .is_none_or(|t| now.saturating_sub(t) >= TRIM_COOLDOWN);
+            if purge_ready {
+                self.last_purge = Some(now);
+                actions.push(Action::PurgeStandby);
+            } else if trim_ready {
+                // longest idle first
+                let victim = self
+                    .tracks
+                    .iter()
+                    .filter(|(_, t)| t.phase == Phase::Resting)
+                    .min_by_key(|(k, t)| (t.last_active, **k))
+                    .map(|(k, _)| *k);
+                if let Some(k) = victim {
+                    if let Some(t) = self.tracks.get_mut(&k) {
+                        t.phase = Phase::Trimmed;
+                    }
+                    self.last_trim = Some(now);
+                    actions.push(Action::Trim(k));
+                }
+            }
+        }
+        actions
+    }
+
+    pub fn phase(&self, key: &UnitKey) -> Phase {
+        self.tracks
+            .get(key)
+            .map(|t| t.phase)
+            .unwrap_or(Phase::Working)
+    }
+
+    pub fn quiet_for(&self, key: &UnitKey, now: u64) -> u64 {
+        self.tracks
+            .get(key)
+            .map(|t| now.saturating_sub(t.last_active))
+            .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BUSY: f64 = 10.0;
+
+    fn key(root: u32) -> UnitKey {
+        UnitKey { group: 0, root }
+    }
+
+    fn cpu(root: u32, ms: f64) -> Sample {
+        Sample {
+            key: key(root),
+            idle_secs: 180,
+            root_cpu: Some(ms),
+            tree_cpu: Some(ms),
+            has_busy_marker: false,
+            focused: false,
+        }
+    }
+
+    fn quiet(root: u32) -> Sample {
+        cpu(root, 0.5)
+    }
+
+    fn working(root: u32) -> Sample {
+        cpu(root, 25.0)
+    }
+
+    /// Tick every 5 s from `from` to `to` inclusive; return every action.
+    fn run(
+        b: &mut Brain,
+        from: u64,
+        to: u64,
+        f: impl Fn(u64) -> Vec<Sample>,
+        free: f64,
+    ) -> Vec<(u64, Action)> {
+        let mut out = vec![];
+        let mut t = from;
+        while t <= to {
+            for a in b.tick(t, &f(t), free) {
+                out.push((t, a));
+            }
+            t += 5;
+        }
+        out
+    }
+
+    #[test]
+    fn rests_once_after_the_full_quiet_window() {
+        let mut b = Brain::new(BUSY, 3.0);
+        let acts = run(&mut b, 0, 400, |_| vec![quiet(1)], 8.0);
+        assert_eq!(acts, vec![(180, Action::Rest(key(1)))]);
+    }
+
+    #[test]
+    fn a_working_agent_never_rests() {
+        let mut b = Brain::new(BUSY, 3.0);
+        assert!(run(&mut b, 0, 900, |_| vec![working(1)], 8.0).is_empty());
+    }
+
+    #[test]
+    fn isolated_redraw_spikes_do_not_keep_an_idle_session_awake() {
+        let mut b = Brain::new(BUSY, 3.0);
+        // measured pattern: mostly ~2 ms/s with an occasional 15 ms/s tick
+        let acts = run(
+            &mut b,
+            0,
+            400,
+            |t| {
+                vec![if t % 20 == 0 {
+                    cpu(1, 15.0)
+                } else {
+                    cpu(1, 2.0)
+                }]
+            },
+            8.0,
+        );
+        assert_eq!(acts.first(), Some(&(180, Action::Rest(key(1)))));
+    }
+
+    #[test]
+    fn sustained_work_wakes_a_resting_unit_within_a_few_ticks() {
+        let mut b = Brain::new(BUSY, 3.0);
+        run(&mut b, 0, 200, |_| vec![quiet(1)], 8.0);
+        let acts = run(&mut b, 205, 240, |_| vec![working(1)], 8.0);
+        let (t, a) = acts.first().cloned().unwrap();
+        assert_eq!(a, Action::Wake(key(1)));
+        assert!(t <= 220, "woke at {t}");
+    }
+
+    #[test]
+    fn focus_and_builds_wake_immediately() {
+        let mut b = Brain::new(BUSY, 3.0);
+        run(&mut b, 0, 200, |_| vec![quiet(1), quiet(2)], 8.0);
+        let focused = Sample {
+            focused: true,
+            ..quiet(1)
+        };
+        let building = Sample {
+            has_busy_marker: true,
+            ..quiet(2)
+        };
+        let acts = b.tick(205, &[focused, building], 8.0);
+        assert_eq!(acts, vec![Action::Wake(key(1)), Action::Wake(key(2))]);
+    }
+
+    #[test]
+    fn a_humming_tree_is_still_idle_below_the_tree_threshold() {
+        let mut b = Brain::new(BUSY, 3.0);
+        let hum = Sample {
+            tree_cpu: Some(60.0),
+            ..quiet(1)
+        };
+        let acts = run(&mut b, 0, 200, |_| vec![hum], 8.0);
+        assert_eq!(acts, vec![(180, Action::Rest(key(1)))]);
+    }
+
+    #[test]
+    fn trims_only_under_pressure_longest_idle_first_after_a_purge() {
+        let mut b = Brain::new(BUSY, 3.0);
+        // unit 2 works until 60, so it goes idle later than unit 1
+        run(
+            &mut b,
+            0,
+            300,
+            |t| vec![quiet(1), if t <= 60 { working(2) } else { quiet(2) }],
+            8.0,
+        );
+        assert_eq!(b.phase(&key(1)), Phase::Resting);
+        assert_eq!(b.phase(&key(2)), Phase::Resting);
+        // plenty of RAM: nothing is trimmed
+        assert!(b.tick(305, &[quiet(1), quiet(2)], 8.0).is_empty());
+        // pressure: cheap purge first, then the longest-idle unit, then a cooldown
+        assert_eq!(
+            b.tick(310, &[quiet(1), quiet(2)], 2.0),
+            vec![Action::PurgeStandby]
+        );
+        assert_eq!(
+            b.tick(315, &[quiet(1), quiet(2)], 2.0),
+            vec![Action::Trim(key(1))]
+        );
+        assert!(b.tick(320, &[quiet(1), quiet(2)], 2.0).is_empty());
+        assert_eq!(
+            b.tick(330, &[quiet(1), quiet(2)], 2.0),
+            vec![Action::Trim(key(2))]
+        );
+    }
+
+    #[test]
+    fn busy_units_are_never_trimmed() {
+        let mut b = Brain::new(BUSY, 3.0);
+        let acts = run(&mut b, 0, 300, |_| vec![working(1)], 1.0);
+        assert!(!acts.iter().any(|(_, a)| matches!(a, Action::Trim(_))));
+    }
+
+    #[test]
+    fn the_first_tick_without_a_baseline_counts_as_nothing() {
+        let mut b = Brain::new(BUSY, 3.0);
+        let first = Sample {
+            root_cpu: None,
+            tree_cpu: None,
+            ..quiet(1)
+        };
+        assert!(b.tick(0, &[first], 8.0).is_empty());
+        assert_eq!(b.phase(&key(1)), Phase::Working);
+    }
+
+    #[test]
+    fn vanished_units_are_forgotten() {
+        let mut b = Brain::new(BUSY, 3.0);
+        b.tick(0, &[quiet(1)], 8.0);
+        b.tick(5, &[], 8.0);
+        assert!(b.tracks.is_empty());
+    }
+}
