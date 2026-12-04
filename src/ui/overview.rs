@@ -221,6 +221,19 @@ fn row_phase(row: &AppRow, st: Option<&Status>) -> Option<Phase> {
     }))
 }
 
+/// A background helper of some app (updater, notifier...) that nothing needs right now: worth
+/// closing. Only a hint; End task stays behind the right-click and its confirmation.
+pub fn can_close(name: &str, kind: Kind, cpu: f32) -> bool {
+    let n = name.to_ascii_lowercase();
+    kind == Kind::App
+        && cpu < 1.0
+        && crate::debloat::looks_noisy(&n)
+        // drivers' helpers and Rustle's own processes stay
+        && !["nvidia", "nvcontainer", "amd", "intel", "realtek", "rustle", "crashpad"]
+            .iter()
+            .any(|k| n.contains(k))
+}
+
 fn status_of(row: &AppRow, st: Option<&Status>) -> (&'static str, Color32) {
     let phase = row_phase(row, st);
     let asleep = st.is_some_and(|s| {
@@ -236,6 +249,7 @@ fn status_of(row: &AppRow, st: Option<&Status>) -> (&'static str, Color32) {
         (_, Some(Phase::Resting)) => ("Resting", REST),
         (_, Some(Phase::Trimmed)) => ("Trimmed", REST),
         (Kind::Windows, None) => ("Windows", FAINT),
+        _ if can_close(&row.name, row.kind, row.cpu) => ("Can close", WARN),
         _ => ("", FAINT),
     }
 }
@@ -834,5 +848,20 @@ mod tests {
         assert!(hover_frames(false).windows(2).any(|w| w[0] != w[1]));
         // the fix: the pointer is inside the row, so the buttons stay
         assert!(hover_frames(true).iter().skip(1).all(|&h| h));
+    }
+
+    #[test]
+    fn can_close_only_idle_app_helpers() {
+        use super::can_close;
+        use crate::ui::monitor::Kind;
+        assert!(can_close("braveupdate", Kind::App, 0.0));
+        assert!(can_close("ituneshelper", Kind::App, 0.1));
+        assert!(!can_close("braveupdate", Kind::App, 5.0), "busy right now");
+        assert!(
+            !can_close("nvidia web helper", Kind::App, 0.0),
+            "driver helper"
+        );
+        assert!(!can_close("chrome", Kind::App, 0.0));
+        assert!(!can_close("searchhost", Kind::Windows, 0.0));
     }
 }
