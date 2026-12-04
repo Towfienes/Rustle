@@ -12,7 +12,7 @@ killing them, and switches to game mode by itself when a game starts. One exe, t
 - `cargo build --release` fails while a Rustle process holds the exe: run `Rustle.exe --restore` first.
 
 ## Layout
-See README "Project layout". Pure, unit-tested logic lives in `src/engine/{units,brain,games,history,treemap}.rs`;
+See README "Project layout". Pure, unit-tested logic lives in `src/engine/{units,brain,games,history,treemap,disk,clean}.rs`;
 keep Win32 calls out of them. Spec Kit: constitution in `.specify/memory/`, specs in `specs/`. Win32 bindings are hand-written in `src/sys/ffi.rs` (no `windows` crate).
 egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate source before using egui APIs.
 
@@ -36,6 +36,16 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 - Elevation once: a scheduled task "Rustle" (highest privileges) must point at the running exe
   (`task_matches_exe`); otherwise one UAC prompt re-registers it.
 - Every system change is recorded first (`session.json`, `debloat-backup.json`) so restore survives crashes.
+- Deleting (Clean) follows `engine::clean` tiers: Safe (rebuildable, one click, permanent), Review
+  (user's own files, never pre-ticked, Recycle Bin or a 1.5 s hold to delete forever), and a hard
+  blocklist (Windows, Program Files, ProgramData, drive roots, installed apps' AppData, cloud-only
+  files, dirty git repos). Every deletion goes to deletions.log. Apps are only removed by their own
+  uninstaller (`sys/installed.rs`); Store apps by Remove-AppxPackage from a fixed list (`sys/appx.rs`).
+- Debloat presets (WinUtil-based) only add switches and never touch startup apps or services;
+  Apply makes a restore point first (Windows allows one a day; failure is reported, not fatal).
+- Resting agents sleep: their root process is suspended, only when its console host is known
+  (recorded in session.json first). While any agent sleeps the watcher polls that console's CPU
+  cycles every 0.5 s; typing into the terminal makes it work and thaws the agent at once.
 - No network code. No telemetry.
 - Named Lullaram before 0.1.0; `config::data_dir` moves `%APPDATA%\Lullaram` to `Rustle` once.
 - Brand "Patina" (Figma page "Rustle v2"): graphite surfaces, copper = working/primary, verdigris =
