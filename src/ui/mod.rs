@@ -1,5 +1,6 @@
 //! The window. Opened on demand; closing it frees its memory while the watcher keeps
 //! running in the tray.
+mod clean;
 mod debloat;
 mod disk;
 mod lists;
@@ -80,6 +81,7 @@ pub struct App {
     mem_relaid_at: f64,
     mem_selected: Option<String>,
     disk: disk::DiskState,
+    clean: clean::CleanState,
     // lists page
     running_names: Vec<String>,
     new_entry: std::collections::HashMap<usize, String>,
@@ -148,6 +150,7 @@ impl App {
             page: match std::env::var("RUSTLE_PAGE").unwrap_or_default().as_str() {
                 "memory" => Page::Memory,
                 "disk" => Page::Disk,
+                "clean" => Page::Clean,
                 "lists" => Page::Lists,
                 "debloat" => Page::Debloat,
                 "settings" => Page::Settings,
@@ -178,6 +181,7 @@ impl App {
             mem_relaid_at: f64::MIN,
             mem_selected: None,
             disk: disk::DiskState::default(),
+            clean: clean::CleanState::default(),
             running_names: Vec::new(),
             new_entry: Default::default(),
             items: None,
@@ -329,7 +333,8 @@ impl App {
         self.nav(ui, Page::Disk, Icon::Disk, "Disk", &disk_badge);
         ui.add_space(14.0);
         group_label(ui, "Optimize");
-        self.nav(ui, Page::Clean, Icon::Sparkle, "Clean", "soon");
+        let clean_badge = self.clean.badge();
+        self.nav(ui, Page::Clean, Icon::Sparkle, "Clean", &clean_badge);
         self.nav(ui, Page::Startup, Icon::Power, "Startup", "soon");
         self.nav(ui, Page::Debloat, Icon::Shield, "Debloat", "");
 
@@ -739,12 +744,7 @@ impl eframe::App for App {
                         Page::Overview => overview::show(self, ui),
                         Page::Memory => memory::show(self, ui),
                         Page::Disk => disk::show(self, ui),
-                        Page::Clean => coming(
-                            ui,
-                            "Clean",
-                            "v0.4",
-                            "Safe junk in one click; your own files only when you tick them.",
-                        ),
+                        Page::Clean => clean::show(self, ui),
                         Page::Startup => coming(
                             ui,
                             "Startup",

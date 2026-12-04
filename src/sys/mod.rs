@@ -1,6 +1,7 @@
 //! Thin wrappers over Windows. Everything that touches the OS lives here,
 //! so the decision logic in `engine` stays pure and testable.
 pub mod browsers;
+pub mod clean;
 pub mod events;
 pub mod ffi;
 pub mod gpu;
