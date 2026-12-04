@@ -58,7 +58,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 unsafe fn show_menu(hwnd: HWND) {
     unsafe {
         let menu = CreatePopupMenu();
-        AppendMenuW(menu, MF_STRING, CMD_OPEN, wide("Open Lullaram").as_ptr());
+        AppendMenuW(menu, MF_STRING, CMD_OPEN, wide("Open Rustle").as_ptr());
         AppendMenuW(
             menu,
             MF_STRING,
@@ -121,7 +121,7 @@ impl Tray {
     pub fn new(tip: &str) -> Option<Tray> {
         unsafe {
             let inst = GetModuleHandleW(std::ptr::null());
-            let class = wide("LullaramTrayWindow");
+            let class = wide("RustleTrayWindow");
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: 0,
@@ -140,7 +140,7 @@ impl Tray {
             let hwnd = CreateWindowExW(
                 0,
                 class.as_ptr(),
-                wide("Lullaram tray").as_ptr(),
+                wide("Rustle tray").as_ptr(),
                 0,
                 0,
                 0,

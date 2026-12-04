@@ -114,7 +114,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         if row(
             ui,
             "Skip the UAC prompt",
-            "Registers a scheduled task that starts Lullaram with admin rights. You approve once; later launches open straight away.",
+            "Registers a scheduled task that starts Rustle with admin rights. You approve once; later launches open straight away.",
             &mut c.skip_uac,
         ) {
             changed = true;

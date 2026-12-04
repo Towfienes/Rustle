@@ -1,4 +1,4 @@
-// Lullaram's mark: a moonlit crescent on a navy tile, drawn in code so the tray,
+// Rustle's mark: a moonlit crescent on a navy tile, drawn in code so the tray,
 // the window and the .exe icon (via build.rs, which `include!`s this file) all match.
 // Keep it free of crate imports: build.rs compiles it on its own.
 

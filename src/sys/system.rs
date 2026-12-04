@@ -4,7 +4,9 @@ use std::os::windows::process::CommandExt;
 use std::process::{Command, Output};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-pub const TASK_NAME: &str = "Lullaram";
+pub const TASK_NAME: &str = "Rustle";
+/// The task the app registered while it was still called Lullaram.
+const LEGACY_TASK_NAME: &str = "Lullaram";
 /// Windows' built-in High performance plan.
 pub const HIGH_PERFORMANCE: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
 
@@ -101,7 +103,7 @@ pub fn install_task() -> bool {
         "$a = New-ScheduledTaskAction -Execute '{exe}' -Argument '--from-task'; \
          $p = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest; \
          $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel; \
-         Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $a -Principal $p -Settings $s -Description 'Starts Lullaram elevated without a UAC prompt.' -Force | Out-Null"
+         Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $a -Principal $p -Settings $s -Description 'Starts Rustle elevated without a UAC prompt.' -Force | Out-Null;          Unregister-ScheduledTask -TaskName '{LEGACY_TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue"
     );
     powershell(&script).is_some_and(|o| o.status.success())
 }
@@ -240,10 +242,10 @@ mod tests {
 
     #[test]
     fn matches_task_to_exe() {
-        let xml = "<Exec>\r\n  <Command>C:\\Tools\\R&amp;D\\Lullaram.exe</Command>\r\n</Exec>";
-        assert!(task_xml_runs(xml, r"c:\tools\r&d\Lullaram.exe"));
-        assert!(!task_xml_runs(xml, r"C:\Old\Lullaram.exe"));
+        let xml = "<Exec>\r\n  <Command>C:\\Tools\\R&amp;D\\Rustle.exe</Command>\r\n</Exec>";
+        assert!(task_xml_runs(xml, r"c:\tools\r&d\Rustle.exe"));
+        assert!(!task_xml_runs(xml, r"C:\Old\Rustle.exe"));
         // a longer path that merely starts the same way must not match
-        assert!(!task_xml_runs(xml, r"C:\Tools\R&D\Lullaram"));
+        assert!(!task_xml_runs(xml, r"C:\Tools\R&D\Rustle"));
     }
 }

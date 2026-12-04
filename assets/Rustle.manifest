@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="Lamng.Lullaram" version="0.1.0.0" processorArchitecture="amd64"/>
-  <!-- asInvoker: Lullaram elevates itself (once, or through its scheduled task). -->
+  <assemblyIdentity type="win32" name="Lamng.Rustle" version="0.1.0.0" processorArchitecture="amd64"/>
+  <!-- asInvoker: Rustle elevates itself (once, or through its scheduled task). -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

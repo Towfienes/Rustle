@@ -1,22 +1,22 @@
 <p align="center">
-  <img src="docs/logo.png" width="96" height="96" alt="Lullaram logo: a teal crescent on a navy tile">
+  <img src="docs/logo.png" width="96" height="96" alt="Rustle logo: a teal crescent on a navy tile">
 </p>
 
-<h1 align="center">Lullaram</h1>
+<h1 align="center">Rustle</h1>
 
-<p align="center"><b>A lullaby for your RAM.</b><br>
+<p align="center"><b>Idle apps rest. Your game gets the RAM.</b><br>
 A gaming mode for Windows that rests the apps you are not using, instead of killing the work you left open.</p>
 
 <p align="center">
-  <a href="https://github.com/Towfienes/Lullaram/actions/workflows/ci.yml"><img src="https://github.com/Towfienes/Lullaram/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/Towfienes/Lullaram/releases/latest"><img src="https://img.shields.io/github/v/release/Towfienes/Lullaram?color=6ee7d6&label=release" alt="Latest release"></a>
+  <a href="https://github.com/Towfienes/Rustle/actions/workflows/ci.yml"><img src="https://github.com/Towfienes/Rustle/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Towfienes/Rustle/releases/latest"><img src="https://img.shields.io/github/v/release/Towfienes/Rustle?color=6ee7d6&label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0f1b38" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/written%20in-Rust-0f1b38" alt="Written in Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f1b38" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshot-gaming.png" width="760" alt="Lullaram's gaming mode page: free memory, workers resting or working, and an activity log">
+  <img src="docs/screenshot-gaming.png" width="760" alt="Rustle's gaming mode page: free memory, workers resting or working, and an activity log">
 </p>
 
 ## Why
@@ -25,10 +25,10 @@ Classic game boosters free memory by closing everything. That is fine until "eve
 an AI agent halfway through a refactor, a browser with forty tabs, or the editor you will come back to
 after the match.
 
-Lullaram treats those apps as **workers**. While a worker is busy it keeps full speed. Once it has been
+Rustle treats those apps as **workers**. While a worker is busy it keeps full speed. Once it has been
 quiet for a few minutes it **rests**: lower CPU priority, Windows efficiency mode and low memory priority.
 Its memory stays where it is, so switching back is instant. Only when your game actually runs short of RAM
-does Lullaram **trim** the longest-idle worker. The moment you click back into it, or it starts working
+does Rustle **trim** the longest-idle worker. The moment you click back into it, or it starts working
 again, everything returns to normal.
 
 ## Features
@@ -48,7 +48,7 @@ again, everything returns to normal.
 - **Debloat tab.** Scans *your* PC for startup entries, updater tasks, auto-start services, Game Bar
   background recording and Windows suggestions. Every switch can be flipped back, and every change is
   recorded with its previous value.
-- **Light.** In gaming mode Lullaram is a tray icon and a watcher using about 2 MB of private memory.
+- **Light.** In gaming mode Rustle is a tray icon and a watcher using about 2 MB of private memory.
   The window opens on demand and closes itself once gaming mode is running.
 - **Asks for admin once.** The first elevated run registers a scheduled task, so later launches skip
   the UAC prompt. You can remove it in Settings.
@@ -58,8 +58,8 @@ again, everything returns to normal.
 
 ## Install
 
-1. Download `Lullaram.exe` from the [latest release](https://github.com/Towfienes/Lullaram/releases/latest).
-2. Put it somewhere permanent, for example `%LOCALAPPDATA%\Programs\Lullaram\`.
+1. Download `Rustle.exe` from the [latest release](https://github.com/Towfienes/Rustle/releases/latest).
+2. Put it somewhere permanent, for example `%LOCALAPPDATA%\Programs\Rustle\`.
 3. Run it and accept the Windows prompt once.
 
 The executable is not code-signed, so Windows SmartScreen may warn on first launch.
@@ -67,7 +67,7 @@ Choose **More info → Run anyway**, or build it yourself.
 
 ## How it decides
 
-| State | When | What Lullaram does |
+| State | When | What Rustle does |
 | --- | --- | --- |
 | **Working** | In front, running a build or test, or using CPU | Nothing. Full speed. |
 | **Resting** | Quiet for its idle time (3 min for agents and editors, 2 min for browsers) | Below-normal priority, efficiency mode, low memory priority. Memory stays in RAM. |
@@ -92,23 +92,23 @@ sits around 0.5 to 8 ms/s with an occasional redraw spike; one that is thinking 
 Requires Windows 10 or 11 and Rust with the MSVC toolchain.
 
 ```powershell
-git clone https://github.com/Towfienes/Lullaram
-cd Lullaram
+git clone https://github.com/Towfienes/Rustle
+cd Rustle
 cargo test
 cargo build --release
-.\target\release\Lullaram.exe
+.\target\release\Rustle.exe
 ```
 
 Command-line roles of the same executable:
 
 | Command | Does |
 | --- | --- |
-| `Lullaram.exe` | Opens the window |
-| `Lullaram.exe --watch` | Starts gaming mode in the tray |
-| `Lullaram.exe --restore` | Ends gaming mode and restores everything |
+| `Rustle.exe` | Opens the window |
+| `Rustle.exe --watch` | Starts gaming mode in the tray |
+| `Rustle.exe --restore` | Ends gaming mode and restores everything |
 
-For UI work, `LULLARAM_NO_ELEVATE=1` opens the window without admin rights (system changes will fail),
-and `LULLARAM_PAGE=lists|debloat|settings` opens a specific page.
+For UI work, `RUSTLE_NO_ELEVATE=1` opens the window without admin rights (system changes will fail),
+and `RUSTLE_PAGE=lists|debloat|settings` opens a specific page.
 
 ### Project layout
 
@@ -135,7 +135,7 @@ src/
 
 ## Files
 
-Everything Lullaram writes lives in `%APPDATA%\Lullaram\`:
+Everything Rustle writes lives in `%APPDATA%\Rustle\`:
 
 - `config.toml`: your settings and lists
 - `session.json`: what the current gaming mode changed (deleted on restore)
@@ -146,7 +146,7 @@ Everything Lullaram writes lives in `%APPDATA%\Lullaram\`:
 
 1. End gaming mode, then **Debloat → Undo all** if you want every debloat change reverted.
 2. **Settings → Skip the UAC prompt** off, which removes the scheduled task.
-3. Delete `Lullaram.exe` and `%APPDATA%\Lullaram\`.
+3. Delete `Rustle.exe` and `%APPDATA%\Rustle\`.
 
 ## FAQ
 
@@ -158,7 +158,7 @@ Resting apps are not trimmed until memory actually runs short.
 **Does it turn off Windows Defender?** No. The Debloat tab can add your game folders to Defender's
 exclusions, so scans do not slow down game loading. Protection stays on.
 
-**Does it phone home?** No. There is no network code in Lullaram at all.
+**Does it phone home?** No. There is no network code in Rustle at all.
 
 ## License
 

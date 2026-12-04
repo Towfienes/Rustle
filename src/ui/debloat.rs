@@ -136,7 +136,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                 pill(ui, "Recommended", ACCENT);
                             }
                             if app.backup.find(&item.id).is_some() {
-                                pill(ui, "Changed by Lullaram", REST);
+                                pill(ui, "Changed by Rustle", REST);
                             }
                         });
                         let detail: String = item
@@ -164,7 +164,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(12.0);
     }
     ui.label(
-        RichText::new("Switched-off startup items are disabled the same way Task Manager does it. Changes are logged in %APPDATA%\\Lullaram\\debloat-backup.json.")
+        RichText::new("Switched-off startup items are disabled the same way Task Manager does it. Changes are logged in %APPDATA%\\Rustle\\debloat-backup.json.")
             .size(12.0)
             .color(FAINT),
     );

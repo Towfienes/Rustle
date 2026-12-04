@@ -326,7 +326,7 @@ fn stop(app: &mut App, ctx: &egui::Context) {
 }
 
 pub fn max_modal(app: &mut App, ctx: &egui::Context) {
-    let modal = egui::Modal::new(egui::Id::unique("lullaram-max")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("rustle-max")).show(ctx, |ui| {
         ui.set_width(400.0);
         ui.label(RichText::new("MAX boost").size(20.0).family(semibold()));
         ui.add_space(6.0);

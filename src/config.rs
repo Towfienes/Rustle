@@ -1,4 +1,4 @@
-//! User settings, stored as TOML in %APPDATA%\Lullaram\config.toml.
+//! User settings, stored as TOML in %APPDATA%\Rustle\config.toml.
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -6,9 +6,31 @@ pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("Lullaram");
+    let dir = base.join("Rustle");
+    if !dir.exists() {
+        migrate_legacy_dir(&base.join("Lullaram"), &dir);
+    }
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// The app was called Lullaram before 0.1.0 went public. Move its folder over once, and point
+/// the old self-protection entry in `never_touch` at the new exe name.
+fn migrate_legacy_dir(old: &std::path::Path, new: &std::path::Path) {
+    if !old.is_dir() || std::fs::rename(old, new).is_err() {
+        return;
+    }
+    let cfg = new.join("config.toml");
+    if let Ok(text) = std::fs::read_to_string(&cfg) {
+        let renamed = rename_legacy_entries(&text);
+        if renamed != text {
+            let _ = std::fs::write(&cfg, renamed);
+        }
+    }
+}
+
+fn rename_legacy_entries(toml: &str) -> String {
+    toml.replace("\"Lullaram\"", "\"Rustle\"")
 }
 
 pub fn config_path() -> PathBuf {
@@ -95,7 +117,7 @@ impl Default for Config {
                 "tailscaled",
                 "tailscale-ipn",
                 "audiodg",
-                "Lullaram",
+                "Rustle",
             ]),
             close_apps: strings(&[
                 "Zalo",
@@ -227,5 +249,18 @@ mod tests {
         let c: Config = toml::from_str("free_ram_floor_gb = 4.5").unwrap();
         assert_eq!(c.free_ram_floor_gb, 4.5);
         assert_eq!(c.services, Config::default().services);
+    }
+
+    #[test]
+    fn legacy_self_entry_follows_the_rename() {
+        let old = "never_touch = [\n    \"Discord\",\n    \"Lullaram\",\n]\n";
+        let new = rename_legacy_entries(old);
+        let c: Config = toml::from_str(&new).unwrap();
+        assert_eq!(c.never_touch, vec!["Discord", "Rustle"]);
+        // A name that only contains the old word is left alone.
+        assert_eq!(
+            rename_legacy_entries("x = \"LullaramX\""),
+            "x = \"LullaramX\""
+        );
     }
 }

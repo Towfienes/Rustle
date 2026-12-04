@@ -1,16 +1,16 @@
 [package]
-name = "lullaram"
+name = "rustle"
 version = "0.1.0"
 edition = "2024"
 description = "A lullaby for your RAM: a gaming mode for Windows that rests idle apps instead of killing your work."
 license = "MIT"
-repository = "https://github.com/Towfienes/Lullaram"
+repository = "https://github.com/Towfienes/Rustle"
 readme = "README.md"
 keywords = ["windows", "gaming", "memory", "booster", "ram"]
 categories = ["command-line-utilities", "gui"]
 
 [[bin]]
-name = "Lullaram"
+name = "Rustle"
 path = "src/main.rs"
 
 [dependencies]

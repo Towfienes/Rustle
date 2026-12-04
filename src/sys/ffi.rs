@@ -1,4 +1,4 @@
-//! Hand-written Win32 bindings. Lullaram needs about forty functions; declaring them
+//! Hand-written Win32 bindings. Rustle needs about forty functions; declaring them
 //! here keeps the binary small and the watcher process at a few megabytes.
 #![allow(
     non_snake_case,

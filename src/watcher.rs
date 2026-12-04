@@ -7,8 +7,8 @@ use crate::sys::system;
 use crate::sys::tray::{Tray, TrayEvent};
 use std::time::{Duration, Instant};
 
-pub const STOP_EVENT: &str = "Local\\Lullaram.Stop";
-const MUTEX: &str = "Local\\Lullaram.Watcher";
+pub const STOP_EVENT: &str = "Local\\Rustle.Stop";
+const MUTEX: &str = "Local\\Rustle.Watcher";
 
 /// Ask a running watcher to restore and exit. False if none is running.
 pub fn signal_stop() -> bool {
@@ -42,7 +42,7 @@ pub fn run() {
 
     let cfg = Config::load();
     let tick = Duration::from_secs(cfg.tick_secs.max(2));
-    let mut tray = Tray::new("Lullaram: gaming mode");
+    let mut tray = Tray::new("Rustle: gaming mode");
     let mut session = Session::start(cfg);
     if let Some(t) = &tray {
         t.balloon(
@@ -71,7 +71,7 @@ pub fn run() {
                         let ok = system::message_box(
                             "MAX boost closes every app on the MAX list, including Claude, Codex and Orca.\n\
                              Unsaved agent work will be lost.\n\nContinue?",
-                            "Lullaram MAX boost",
+                            "Rustle MAX boost",
                             MB_YESNO | MB_ICONWARNING,
                         );
                         if ok == IDYES {
@@ -89,7 +89,7 @@ pub fn run() {
             if let Some(t) = &mut tray {
                 let (w, r, tr) = session.phase_counts();
                 t.set_tip(&format!(
-                    "Lullaram: gaming mode\n{w} working, {} resting",
+                    "Rustle: gaming mode\n{w} working, {} resting",
                     r + tr
                 ));
                 if ask_restore {
