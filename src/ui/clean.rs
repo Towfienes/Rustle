@@ -1,0 +1,519 @@
+//! Clean: safe leftovers in one click, your own files only when you tick them.
+
+use super::theme::*;
+use super::{App, page_title};
+use crate::engine::clean::Tier;
+use crate::engine::disk::{fmt_bytes, group_digits};
+use crate::sys::clean::{self, How, Outcome, Target, What};
+use eframe::egui::{
+    self, Align2, FontFamily, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+};
+use std::collections::HashSet;
+use std::sync::mpsc::{Receiver, channel};
+
+/// Seconds to hold "Delete forever".
+const HOLD_SECS: f64 = 1.5;
+
+enum Done {
+    Found(Vec<Target>),
+    Cleaned(Outcome, How),
+}
+
+#[derive(Default)]
+pub struct CleanState {
+    targets: Option<Vec<Target>>,
+    rx: Option<Receiver<Done>>,
+    busy: Option<&'static str>,
+    /// Safe targets the user unticked, and review targets the user ticked.
+    safe_off: HashSet<String>,
+    review_on: HashSet<String>,
+    selected: Option<String>,
+    hold_from: Option<f64>,
+    result: Option<String>,
+}
+
+impl CleanState {
+    pub fn badge(&self) -> String {
+        match &self.targets {
+            Some(t) => {
+                let safe: u64 = t
+                    .iter()
+                    .filter(|x| x.tier == Tier::Safe)
+                    .map(|x| x.bytes)
+                    .sum();
+                if safe > 0 {
+                    fmt_bytes(safe)
+                } else {
+                    String::new()
+                }
+            }
+            None if self.busy.is_some() => "…".into(),
+            None => String::new(),
+        }
+    }
+
+    fn find(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Done::Found(clean::find()));
+            c.request_repaint();
+        });
+        self.rx = Some(rx);
+        self.busy = Some("Looking");
+    }
+
+    fn run(&mut self, ctx: &egui::Context, picked: Vec<Target>, how: How) {
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let mut total = Outcome::default();
+            for t in &picked {
+                let o = clean::clean(t, how);
+                total.bytes += o.bytes;
+                total.items += o.items;
+                total.skipped += o.skipped;
+            }
+            let _ = tx.send(Done::Cleaned(total, how));
+            c.request_repaint();
+        });
+        self.rx = Some(rx);
+        self.busy = Some("Cleaning");
+        self.hold_from = None;
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(msg) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) else {
+            return;
+        };
+        self.rx = None;
+        self.busy = None;
+        match msg {
+            Done::Found(t) => {
+                // ticks only survive for targets that are still there
+                self.review_on.retain(|id| t.iter().any(|x| &x.id == id));
+                self.targets = Some(t);
+            }
+            Done::Cleaned(o, how) => {
+                let verb = if how == How::RecycleBin {
+                    "Moved to the Recycle Bin"
+                } else {
+                    "Freed"
+                };
+                let mut msg = format!(
+                    "{verb} {} · {} files",
+                    fmt_bytes(o.bytes),
+                    group_digits(o.items)
+                );
+                if o.skipped > 0 {
+                    msg.push_str(&format!(
+                        " · {} in use or not allowed, left alone",
+                        o.skipped
+                    ));
+                }
+                self.result = Some(msg);
+                self.review_on.clear();
+                self.targets = None;
+                self.find(ctx);
+            }
+        }
+    }
+}
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    let st = &mut app.clean;
+    st.poll(&ctx);
+    if st.targets.is_none() && st.busy.is_none() {
+        st.find(&ctx);
+    }
+    let targets = st.targets.clone().unwrap_or_default();
+    let safe: Vec<&Target> = targets.iter().filter(|t| t.tier == Tier::Safe).collect();
+    let review: Vec<&Target> = targets.iter().filter(|t| t.tier == Tier::Review).collect();
+    let safe_ready: u64 = safe
+        .iter()
+        .filter(|t| t.blocked.is_none() && !st.safe_off.contains(&t.id))
+        .map(|t| t.bytes)
+        .sum();
+    let chip = (safe_ready > 0).then(|| format!("{} safe to clean", fmt_bytes(safe_ready)));
+    ui.horizontal(|ui| {
+        page_title(ui, "Clean", chip.as_deref().map(|c| (c, REST)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if button(ui, "Look again", Tone::Quiet, st.busy.is_none()).clicked() {
+                st.targets = None;
+                st.result = None;
+                st.find(&ctx);
+            }
+        });
+    });
+    ui.add_space(6.0);
+    ui.label(dim(
+        "Nothing is deleted until you press a button. Every deletion is written to deletions.log.",
+    ));
+    ui.add_space(12.0);
+    if let Some(r) = &st.result {
+        ui.label(RichText::new(r).size(13.5).color(REST));
+        ui.add_space(8.0);
+    }
+    if let Some(what) = st.busy
+        && st.targets.is_none()
+    {
+        card(ui, |ui| {
+            ui.add_space(18.0);
+            ui.label(
+                RichText::new(format!("{what}…"))
+                    .size(16.0)
+                    .family(semibold()),
+            );
+            ui.label(dim(
+                "Measuring temporary files, caches and old downloads. Only reading.",
+            ));
+            ui.add_space(18.0);
+        });
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        return;
+    }
+
+    let side_w = 320.0;
+    let main_w = (ui.available_width() - side_w - 16.0).max(420.0);
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui(vec2(main_w, 0.0), |ui| {
+            ui.vertical(|ui| {
+                safe_card(ui, &mut app.clean, &safe, safe_ready);
+                ui.add_space(14.0);
+                review_card(ui, &mut app.clean, &review);
+            });
+        });
+        ui.add_space(16.0);
+        ui.allocate_ui(vec2(side_w, 0.0), |ui| {
+            ui.vertical(|ui| side(ui, &app.clean, &targets));
+        });
+    });
+}
+
+/// One row: tick, title and detail, size. Returns (tick toggled, row clicked).
+fn row(ui: &mut Ui, t: &Target, on: bool, selected: bool) -> (bool, bool) {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
+    let hover = resp.hovered();
+    let p = ui.painter();
+    if selected || hover {
+        p.rect(rect, 8.0, SURFACE_HI, Stroke::NONE, StrokeKind::Inside);
+    }
+    let blocked = t.blocked.is_some();
+    // tick box
+    let b = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(18.0, 18.0));
+    let tick = ui
+        .interact(b.expand(8.0), resp.id.with("tick"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+    if on && !blocked {
+        p.rect(b, 5.0, ACCENT, Stroke::NONE, StrokeKind::Inside);
+        p.line_segment(
+            [
+                b.left_center() + vec2(4.0, 0.0),
+                b.center_bottom() + vec2(-1.0, -5.0),
+            ],
+            Stroke::new(2.0, ON_ACCENT),
+        );
+        p.line_segment(
+            [
+                b.center_bottom() + vec2(-1.0, -5.0),
+                b.right_top() + vec2(-4.0, 5.0),
+            ],
+            Stroke::new(2.0, ON_ACCENT),
+        );
+    } else {
+        p.rect(
+            b,
+            5.0,
+            egui::Color32::TRANSPARENT,
+            Stroke::new(1.5, if blocked { BORDER } else { BORDER_HI }),
+            StrokeKind::Inside,
+        );
+    }
+    let x = rect.left() + 42.0;
+    let text_w = (rect.width() - 42.0 - 110.0).max(60.0);
+    let color = if blocked { FAINT } else { TEXT };
+    let g = elide(ui, &t.title, FontId::new(13.5, semibold()), text_w, color);
+    ui.painter().galley(pos2(x, rect.top() + 9.0), g, color);
+    let sub = t.blocked.clone().unwrap_or_else(|| t.detail.clone());
+    let g = elide(
+        ui,
+        &sub,
+        FontId::new(12.0, FontFamily::Proportional),
+        text_w,
+        if blocked { WARN } else { FAINT },
+    );
+    ui.painter().galley(pos2(x, rect.top() + 29.0), g, FAINT);
+    ui.painter().text(
+        pos2(rect.right() - 12.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        fmt_bytes(t.bytes),
+        FontId::new(13.5, medium()),
+        if blocked { FAINT } else { TEXT },
+    );
+    (tick.clicked() && !blocked, resp.clicked())
+}
+
+fn safe_card(ui: &mut Ui, st: &mut CleanState, safe: &[&Target], ready: u64) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            pill(ui, "Safe", REST);
+            ui.add_space(4.0);
+            title(ui, "Rebuilt by Windows and your apps");
+        });
+        ui.label(dim("Nothing of yours is in here. Cleaned for good, no Recycle Bin.").size(12.5));
+        ui.add_space(8.0);
+        if safe.is_empty() {
+            ui.label(dim("Nothing to clean right now."));
+        }
+        for t in safe {
+            let on = !st.safe_off.contains(&t.id);
+            let sel = st.selected.as_deref() == Some(t.id.as_str());
+            let (toggle, clicked) = row(ui, t, on, sel);
+            if toggle {
+                if on {
+                    st.safe_off.insert(t.id.clone());
+                } else {
+                    st.safe_off.remove(&t.id);
+                }
+            }
+            if clicked {
+                st.selected = Some(t.id.clone());
+            }
+        }
+        ui.add_space(10.0);
+        let label = format!("Clean {}", fmt_bytes(ready));
+        if button(ui, &label, Tone::Primary, ready > 0 && st.busy.is_none()).clicked() {
+            let picked: Vec<Target> = safe
+                .iter()
+                .filter(|t| t.blocked.is_none() && !st.safe_off.contains(&t.id))
+                .map(|t| (*t).clone())
+                .collect();
+            let ctx = ui.ctx().clone();
+            st.run(&ctx, picked, How::Forever);
+        }
+    });
+}
+
+fn review_card(ui: &mut Ui, st: &mut CleanState, review: &[&Target]) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            pill(ui, "Your call", WARN);
+            ui.add_space(4.0);
+            title(ui, "Yours to decide");
+        });
+        ui.label(dim("Nothing here is ticked for you. Look at each one first.").size(12.5));
+        ui.add_space(8.0);
+        if review.is_empty() {
+            ui.label(dim("No old projects, downloads or caches worth a look."));
+        }
+        let mut group = "";
+        for t in review {
+            if t.group != group {
+                group = t.group;
+                ui.add_space(6.0);
+                eyebrow(ui, group);
+            }
+            let on = st.review_on.contains(&t.id);
+            let sel = st.selected.as_deref() == Some(t.id.as_str());
+            let (toggle, clicked) = row(ui, t, on, sel);
+            if toggle {
+                if on {
+                    st.review_on.remove(&t.id);
+                } else {
+                    st.review_on.insert(t.id.clone());
+                }
+            }
+            if clicked {
+                st.selected = Some(t.id.clone());
+            }
+        }
+        let picked: Vec<Target> = review
+            .iter()
+            .filter(|t| st.review_on.contains(&t.id))
+            .map(|t| (*t).clone())
+            .collect();
+        let bytes: u64 = picked.iter().map(|t| t.bytes).sum();
+        ui.add_space(10.0);
+        let idle = st.busy.is_none();
+        ui.horizontal(|ui| {
+            if button(ui, "Move to Recycle Bin", Tone::Quiet, idle && bytes > 0).clicked() {
+                let ctx = ui.ctx().clone();
+                st.run(&ctx, picked.clone(), How::RecycleBin);
+            }
+            ui.add_space(8.0);
+            if hold_button(ui, st, bytes, idle && bytes > 0) {
+                let ctx = ui.ctx().clone();
+                st.run(&ctx, picked.clone(), How::Forever);
+            }
+        });
+        if bytes > 0 {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "Recycle Bin keeps them until you empty it. Delete forever frees {} now and cannot be undone.",
+                    fmt_bytes(bytes)
+                ))
+                .size(12.0)
+                .color(FAINT),
+            );
+        }
+    });
+}
+
+/// "Hold to delete forever": fires once after HOLD_SECS of pressing.
+fn hold_button(ui: &mut Ui, st: &mut CleanState, bytes: u64, enabled: bool) -> bool {
+    let label = if bytes > 0 {
+        format!("Hold to delete forever · {}", fmt_bytes(bytes))
+    } else {
+        "Hold to delete forever".into()
+    };
+    let font = FontId::new(14.0, semibold());
+    let g = ui.painter().layout_no_wrap(label, font, DANGER);
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(g.size().x + 32.0, 36.0), Sense::click_and_drag());
+    let now = ui.input(|i| i.time);
+    let down = enabled && resp.is_pointer_button_down_on();
+    if down {
+        st.hold_from.get_or_insert(now);
+    } else {
+        st.hold_from = None;
+    }
+    let t = st
+        .hold_from
+        .map_or(0.0, |s| ((now - s) / HOLD_SECS).clamp(0.0, 1.0)) as f32;
+    let p = ui.painter();
+    let border = if enabled {
+        DANGER.gamma_multiply(0.7)
+    } else {
+        BORDER
+    };
+    p.rect(
+        rect,
+        8.0,
+        SURFACE,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    if t > 0.0 {
+        let fill = Rect::from_min_size(rect.min, vec2(rect.width() * t, rect.height()));
+        p.rect(
+            fill,
+            8.0,
+            DANGER.gamma_multiply(0.28),
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+        ui.ctx().request_repaint();
+    }
+    let c = if enabled { DANGER } else { FAINT };
+    p.galley(rect.center() - g.size() / 2.0, g, c);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Press and hold for 1.5 s. This cannot be undone.");
+    }
+    if t >= 1.0 {
+        st.hold_from = None;
+        return true;
+    }
+    false
+}
+
+fn side(ui: &mut Ui, st: &CleanState, targets: &[Target]) {
+    let sel = st
+        .selected
+        .as_ref()
+        .and_then(|id| targets.iter().find(|t| &t.id == id));
+    card(ui, |ui| {
+        let Some(t) = sel else {
+            eyebrow(ui, "Details");
+            ui.add_space(4.0);
+            ui.label(dim("Click a row to see exactly what it holds."));
+            return;
+        };
+        eyebrow(ui, t.group);
+        ui.label(RichText::new(&t.title).size(16.0).family(semibold()));
+        ui.add_space(4.0);
+        let s = fmt_bytes(t.bytes);
+        let (v, u) = s.split_once(' ').unwrap_or((&s, ""));
+        big_number(ui, v, u, 32.0);
+        ui.label(dim(format!("{} files", group_digits(t.files))).size(12.5));
+        ui.add_space(6.0);
+        ui.label(RichText::new(&t.detail).size(12.5).color(DIM));
+        ui.add_space(10.0);
+        let (lines, folder): (Vec<String>, Option<String>) = match &t.what {
+            What::Contents { root, days } => (
+                vec![if *days > 0 {
+                    format!(
+                        "Inside {} (older than {days} day{})",
+                        root.display(),
+                        if *days == 1 { "" } else { "s" }
+                    )
+                } else {
+                    format!("Inside {}", root.display())
+                }],
+                Some(root.display().to_string()),
+            ),
+            What::Paths { paths, roots } => (
+                paths
+                    .iter()
+                    .take(8)
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>(),
+                roots.first().map(|r| r.display().to_string()),
+            ),
+            What::RecycleBin => (vec!["Everything in the Recycle Bin".into()], None),
+        };
+        eyebrow(ui, "What goes");
+        for l in &lines {
+            let g = elide(
+                ui,
+                l,
+                FontId::new(11.5, FontFamily::Monospace),
+                ui.available_width(),
+                DIM,
+            );
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+            ui.painter().galley(r.min, g, DIM);
+        }
+        if let What::Paths { paths, .. } = &t.what
+            && paths.len() > lines.len()
+        {
+            ui.label(
+                RichText::new(format!("and {} more", paths.len() - lines.len()))
+                    .size(11.5)
+                    .color(FAINT),
+            );
+        }
+        if let Some(f) = folder {
+            ui.add_space(10.0);
+            if button(ui, "Open folder", Tone::Quiet, true).clicked() {
+                let _ = std::process::Command::new("explorer.exe").arg(f).spawn();
+            }
+        }
+    });
+    ui.add_space(14.0);
+    card(ui, |ui| {
+        eyebrow(ui, "Never touched");
+        ui.add_space(4.0);
+        for l in [
+            "Windows, Program Files and ProgramData",
+            "Your Desktop, Documents, Pictures, Videos and Music",
+            "Git repositories and projects with changes not committed",
+            "Files an app has open, and OneDrive files only in the cloud",
+        ] {
+            ui.add(egui::Label::new(RichText::new(format!("·  {l}")).size(12.0).color(DIM)).wrap());
+            ui.add_space(2.0);
+        }
+        ui.add_space(8.0);
+        if button(ui, "Open deletions.log", Tone::Quiet, true).clicked() {
+            let log = crate::config::data_dir().join("deletions.log");
+            if !log.exists() {
+                let _ = std::fs::write(&log, "");
+            }
+            let _ = std::process::Command::new("notepad.exe").arg(log).spawn();
+        }
+    });
+}

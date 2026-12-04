@@ -492,8 +492,40 @@ pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 pub const DWMWA_CAPTION_COLOR: u32 = 35;
 pub const DWMWA_TEXT_COLOR: u32 = 36;
 
+#[repr(C)]
+pub struct SHFILEOPSTRUCTW {
+    pub hwnd: HWND,
+    pub func: u32,
+    /// Paths, each NUL-terminated, the list ended by one more NUL.
+    pub from: *const u16,
+    pub to: *const u16,
+    pub flags: u16,
+    pub aborted: BOOL,
+    pub name_mappings: *mut c_void,
+    pub progress_title: *const u16,
+}
+
+#[repr(C)]
+pub struct SHQUERYRBINFO {
+    pub size: u32,
+    pub bytes: i64,
+    pub items: i64,
+}
+
+pub const FO_DELETE: u32 = 3;
+pub const FOF_SILENT: u16 = 0x4;
+pub const FOF_NOCONFIRMATION: u16 = 0x10;
+pub const FOF_ALLOWUNDO: u16 = 0x40;
+pub const FOF_NOERRORUI: u16 = 0x400;
+pub const SHERB_NOCONFIRMATION: u32 = 1;
+pub const SHERB_NOPROGRESSUI: u32 = 2;
+pub const SHERB_NOSOUND: u32 = 4;
+
 #[link(name = "shell32")]
 unsafe extern "system" {
+    pub fn SHFileOperationW(op: *mut SHFILEOPSTRUCTW) -> i32;
+    pub fn SHQueryRecycleBinW(root: *const u16, info: *mut SHQUERYRBINFO) -> i32;
+    pub fn SHEmptyRecycleBinW(hwnd: HWND, root: *const u16, flags: u32) -> i32;
     pub fn Shell_NotifyIconW(msg: u32, data: *const NOTIFYICONDATAW) -> BOOL;
     pub fn ShellExecuteW(
         hwnd: HWND,
