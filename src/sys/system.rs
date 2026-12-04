@@ -1,0 +1,230 @@
+//! Elevation, the no-UAC scheduled task, services, power plans and sleep blocking.
+use super::ffi::*;
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Output};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const TASK_NAME: &str = "Lullaram";
+/// Windows' built-in High performance plan.
+pub const HIGH_PERFORMANCE: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+
+/// Run a console tool without flashing a window.
+pub fn run(exe: &str, args: &[&str]) -> Option<Output> {
+    Command::new(exe)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+}
+
+pub fn run_ok(exe: &str, args: &[&str]) -> bool {
+    run(exe, args).is_some_and(|o| o.status.success())
+}
+
+/// One-off PowerShell (setup actions only, never in the watcher loop).
+pub fn powershell(script: &str) -> Option<Output> {
+    run(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ],
+    )
+}
+
+pub fn is_admin() -> bool {
+    unsafe {
+        let mut token: HANDLE = 0;
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let token = Handle(token);
+        let mut elevated: u32 = 0;
+        let mut ret = 0;
+        GetTokenInformation(
+            token.0,
+            TOKEN_ELEVATION_CLASS,
+            (&mut elevated as *mut u32).cast(),
+            4,
+            &mut ret,
+        ) != 0
+            && elevated != 0
+    }
+}
+
+pub fn exe_path() -> String {
+    std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default()
+}
+
+/// Relaunch this exe elevated (one UAC prompt). Returns false if the user said no.
+pub fn relaunch_elevated(args: &str) -> bool {
+    let exe = wide(&exe_path());
+    let params = wide(args);
+    let r = unsafe {
+        ShellExecuteW(
+            0,
+            wide("runas").as_ptr(),
+            exe.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    r > 32
+}
+
+pub fn task_exists() -> bool {
+    run_ok("schtasks.exe", &["/Query", "/TN", TASK_NAME])
+}
+
+/// Create the "run with highest privileges" task so later launches skip UAC.
+/// The task has no trigger; the unelevated exe starts it on demand.
+pub fn install_task() -> bool {
+    let exe = exe_path().replace('\'', "''");
+    let script = format!(
+        "$a = New-ScheduledTaskAction -Execute '{exe}' -Argument '--from-task'; \
+         $p = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest; \
+         $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel; \
+         Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $a -Principal $p -Settings $s -Description 'Starts Lullaram elevated without a UAC prompt.' -Force | Out-Null"
+    );
+    powershell(&script).is_some_and(|o| o.status.success())
+}
+
+pub fn remove_task() -> bool {
+    run_ok("schtasks.exe", &["/Delete", "/TN", TASK_NAME, "/F"])
+}
+
+pub fn run_task() -> bool {
+    run_ok("schtasks.exe", &["/Run", "/TN", TASK_NAME])
+}
+
+/// Start a program as the signed-in user rather than as admin, by asking Explorer to open it.
+pub fn launch_unelevated(path: &str) {
+    let _ = Command::new("explorer.exe").arg(path).spawn();
+}
+
+/// Nominal CPU clock, to turn cycle counts into milliseconds.
+pub fn cpu_mhz() -> f64 {
+    winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
+        .and_then(|k| k.get_value::<u32, _>("~MHz"))
+        .map(f64::from)
+        .unwrap_or(3000.0)
+        .max(500.0)
+}
+
+// ---- services ----
+
+pub fn service_running(name: &str) -> bool {
+    run("sc.exe", &["query", name])
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("RUNNING"))
+        .unwrap_or(false)
+}
+
+/// Stop and wait (net.exe waits for the service; sc.exe does not).
+pub fn stop_service(name: &str) -> bool {
+    run_ok("net.exe", &["stop", name, "/y"])
+}
+
+pub fn start_service(name: &str) -> bool {
+    run_ok("net.exe", &["start", name]) || service_running(name)
+}
+
+// ---- power ----
+
+pub fn active_power_plan() -> Option<String> {
+    let o = run("powercfg.exe", &["/getactivescheme"])?;
+    parse_scheme_guid(&String::from_utf8_lossy(&o.stdout))
+}
+
+pub fn parse_scheme_guid(text: &str) -> Option<String> {
+    let start = text.find("GUID:")? + 5;
+    let guid: String = text[start..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
+        .collect();
+    (guid.len() == 36).then_some(guid)
+}
+
+pub fn set_power_plan(guid: &str) -> bool {
+    if run_ok("powercfg.exe", &["/setactive", guid]) {
+        return true;
+    }
+    // Some laptops hide High performance; restoring it from the template makes it usable.
+    if guid == HIGH_PERFORMANCE
+        && let Some(o) = run("powercfg.exe", &["-duplicatescheme", HIGH_PERFORMANCE])
+        && let Some(new) = parse_scheme_guid(&String::from_utf8_lossy(&o.stdout))
+    {
+        return run_ok("powercfg.exe", &["/setactive", &new]);
+    }
+    false
+}
+
+/// Keep the PC and display awake for as long as the calling thread lives.
+pub fn block_sleep(on: bool) {
+    let flags = if on {
+        ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
+    unsafe { SetThreadExecutionState(flags) };
+}
+
+pub fn message_box(text: &str, title: &str, flags: u32) -> i32 {
+    unsafe {
+        MessageBoxW(
+            0,
+            wide(text).as_ptr(),
+            wide(title).as_ptr(),
+            flags | MB_TOPMOST | MB_SETFOREGROUND,
+        )
+    }
+}
+
+/// Dark, navy title bar for a top-level window (Windows 11; older builds ignore it).
+pub fn style_title_bar(title: &str, rgb: (u8, u8, u8), text: (u8, u8, u8)) -> bool {
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), wide(title).as_ptr());
+        if hwnd == 0 {
+            return false;
+        }
+        let dark: u32 = 1;
+        let colorref =
+            |(r, g, b): (u8, u8, u8)| u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16);
+        let caption = colorref(rgb);
+        let fg = colorref(text);
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const u32).cast(),
+            4,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            (&caption as *const u32).cast(),
+            4,
+        );
+        DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, (&fg as *const u32).cast(), 4);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_powercfg_output() {
+        let s = "Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)\r\n";
+        assert_eq!(parse_scheme_guid(s).as_deref(), Some(HIGH_PERFORMANCE));
+        assert_eq!(parse_scheme_guid("nothing here"), None);
+    }
+}

@@ -1,0 +1,453 @@
+//! Hand-written Win32 bindings. Lullaram needs about forty functions; declaring them
+//! here keeps the binary small and the watcher process at a few megabytes.
+#![allow(
+    non_snake_case,
+    non_camel_case_types,
+    clippy::upper_case_acronyms,
+    dead_code
+)]
+
+use std::ffi::c_void;
+
+pub type HANDLE = isize;
+pub type HWND = isize;
+pub type HMENU = isize;
+pub type HICON = isize;
+pub type HINSTANCE = isize;
+pub type BOOL = i32;
+pub type WPARAM = usize;
+pub type LPARAM = isize;
+pub type LRESULT = isize;
+pub type WNDPROC = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+pub const INVALID_HANDLE_VALUE: HANDLE = -1;
+
+// Process access rights
+pub const PROCESS_TERMINATE: u32 = 0x0001;
+pub const PROCESS_SET_QUOTA: u32 = 0x0100;
+pub const PROCESS_SET_INFORMATION: u32 = 0x0200;
+pub const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+// Priority classes
+pub const IDLE_PRIORITY_CLASS: u32 = 0x40;
+pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+pub const NORMAL_PRIORITY_CLASS: u32 = 0x20;
+pub const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x8000;
+pub const HIGH_PRIORITY_CLASS: u32 = 0x80;
+
+// SetProcessInformation classes
+pub const PROCESS_MEMORY_PRIORITY: i32 = 0;
+pub const PROCESS_POWER_THROTTLING: i32 = 4;
+pub const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+pub const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+pub const MEMORY_PRIORITY_LOW: u32 = 2;
+pub const MEMORY_PRIORITY_NORMAL: u32 = 5;
+
+pub const TH32CS_SNAPPROCESS: u32 = 0x2;
+
+pub const ES_CONTINUOUS: u32 = 0x8000_0000;
+pub const ES_SYSTEM_REQUIRED: u32 = 0x1;
+pub const ES_DISPLAY_REQUIRED: u32 = 0x2;
+
+pub const ERROR_ALREADY_EXISTS: u32 = 183;
+pub const WAIT_OBJECT_0: u32 = 0;
+pub const WAIT_TIMEOUT: u32 = 258;
+pub const QS_ALLINPUT: u32 = 0x04FF;
+pub const PM_REMOVE: u32 = 1;
+pub const EVENT_MODIFY_STATE: u32 = 0x0002;
+
+// Window messages
+pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_USER: u32 = 0x0400;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_LBUTTONUP: u32 = 0x0202;
+pub const WM_RBUTTONUP: u32 = 0x0205;
+pub const WM_CONTEXTMENU: u32 = 0x007B;
+pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
+
+// Shell_NotifyIcon
+pub const NIM_ADD: u32 = 0;
+pub const NIM_MODIFY: u32 = 1;
+pub const NIM_DELETE: u32 = 2;
+pub const NIM_SETVERSION: u32 = 4;
+pub const NIF_MESSAGE: u32 = 0x1;
+pub const NIF_ICON: u32 = 0x2;
+pub const NIF_TIP: u32 = 0x4;
+pub const NIF_INFO: u32 = 0x10;
+pub const NIF_SHOWTIP: u32 = 0x80;
+pub const NIIF_INFO: u32 = 0x1;
+pub const NIIF_NOSOUND: u32 = 0x10;
+pub const NOTIFYICON_VERSION_4: u32 = 4;
+
+// Menus
+pub const MF_STRING: u32 = 0x0;
+pub const MF_SEPARATOR: u32 = 0x800;
+pub const MF_GRAYED: u32 = 0x1;
+pub const TPM_RIGHTBUTTON: u32 = 0x2;
+pub const TPM_RETURNCMD: u32 = 0x100;
+pub const TPM_NONOTIFY: u32 = 0x80;
+
+// MessageBox
+pub const MB_YESNO: u32 = 0x4;
+pub const MB_ICONQUESTION: u32 = 0x20;
+pub const MB_ICONWARNING: u32 = 0x30;
+pub const MB_TOPMOST: u32 = 0x40000;
+pub const MB_SETFOREGROUND: u32 = 0x10000;
+pub const IDYES: i32 = 6;
+
+pub const SW_SHOWNORMAL: i32 = 1;
+pub const SW_RESTORE: i32 = 9;
+pub const SW_HIDE: i32 = 0;
+
+pub const TOKEN_QUERY: u32 = 0x0008;
+pub const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
+pub const SE_PRIVILEGE_ENABLED: u32 = 0x2;
+pub const TOKEN_ELEVATION_CLASS: i32 = 20;
+
+pub const SYSTEM_MEMORY_LIST_INFORMATION: i32 = 80;
+pub const MEMORY_FLUSH_MODIFIED_LIST: i32 = 3;
+pub const MEMORY_PURGE_STANDBY_LIST: i32 = 4;
+pub const PROCESS_COMMAND_LINE_INFORMATION: i32 = 60;
+pub const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct FILETIME {
+    pub low: u32,
+    pub high: u32,
+}
+
+impl FILETIME {
+    pub fn as_u64(self) -> u64 {
+        (u64::from(self.high) << 32) | u64::from(self.low)
+    }
+}
+
+#[repr(C)]
+pub struct PROCESSENTRY32W {
+    pub dwSize: u32,
+    pub cntUsage: u32,
+    pub th32ProcessID: u32,
+    pub th32DefaultHeapID: usize,
+    pub th32ModuleID: u32,
+    pub cntThreads: u32,
+    pub th32ParentProcessID: u32,
+    pub pcPriClassBase: i32,
+    pub dwFlags: u32,
+    pub szExeFile: [u16; 260],
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct MEMORYSTATUSEX {
+    pub dwLength: u32,
+    pub dwMemoryLoad: u32,
+    pub ullTotalPhys: u64,
+    pub ullAvailPhys: u64,
+    pub ullTotalPageFile: u64,
+    pub ullAvailPageFile: u64,
+    pub ullTotalVirtual: u64,
+    pub ullAvailVirtual: u64,
+    pub ullAvailExtendedVirtual: u64,
+}
+
+#[repr(C)]
+pub struct PROCESS_POWER_THROTTLING_STATE {
+    pub Version: u32,
+    pub ControlMask: u32,
+    pub StateMask: u32,
+}
+
+#[repr(C)]
+pub struct LUID {
+    pub LowPart: u32,
+    pub HighPart: i32,
+}
+
+#[repr(C)]
+pub struct TOKEN_PRIVILEGES1 {
+    pub PrivilegeCount: u32,
+    pub Luid: LUID,
+    pub Attributes: u32,
+}
+
+#[repr(C)]
+pub struct UNICODE_STRING {
+    pub Length: u16,
+    pub MaximumLength: u16,
+    pub Buffer: *const u16,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct PROCESS_MEMORY_COUNTERS {
+    pub cb: u32,
+    pub PageFaultCount: u32,
+    pub PeakWorkingSetSize: usize,
+    pub WorkingSetSize: usize,
+    pub QuotaPeakPagedPoolUsage: usize,
+    pub QuotaPagedPoolUsage: usize,
+    pub QuotaPeakNonPagedPoolUsage: usize,
+    pub QuotaNonPagedPoolUsage: usize,
+    pub PagefileUsage: usize,
+    pub PeakPagefileUsage: usize,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct POINT {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[repr(C)]
+pub struct MSG {
+    pub hwnd: HWND,
+    pub message: u32,
+    pub wParam: WPARAM,
+    pub lParam: LPARAM,
+    pub time: u32,
+    pub pt: POINT,
+}
+
+#[repr(C)]
+pub struct WNDCLASSEXW {
+    pub cbSize: u32,
+    pub style: u32,
+    pub lpfnWndProc: Option<WNDPROC>,
+    pub cbClsExtra: i32,
+    pub cbWndExtra: i32,
+    pub hInstance: HINSTANCE,
+    pub hIcon: HICON,
+    pub hCursor: HANDLE,
+    pub hbrBackground: HANDLE,
+    pub lpszMenuName: *const u16,
+    pub lpszClassName: *const u16,
+    pub hIconSm: HICON,
+}
+
+#[repr(C)]
+pub struct GUID {
+    pub data: [u8; 16],
+}
+
+#[repr(C)]
+pub struct NOTIFYICONDATAW {
+    pub cbSize: u32,
+    pub hWnd: HWND,
+    pub uID: u32,
+    pub uFlags: u32,
+    pub uCallbackMessage: u32,
+    pub hIcon: HICON,
+    pub szTip: [u16; 128],
+    pub dwState: u32,
+    pub dwStateMask: u32,
+    pub szInfo: [u16; 256],
+    pub uVersion: u32,
+    pub szInfoTitle: [u16; 64],
+    pub dwInfoFlags: u32,
+    pub guidItem: GUID,
+    pub hBalloonIcon: HICON,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
+    pub fn CloseHandle(h: HANDLE) -> BOOL;
+    pub fn GetCurrentProcess() -> HANDLE;
+    pub fn GetCurrentProcessId() -> u32;
+    pub fn GetLastError() -> u32;
+    pub fn GetProcessTimes(
+        h: HANDLE,
+        c: *mut FILETIME,
+        e: *mut FILETIME,
+        k: *mut FILETIME,
+        u: *mut FILETIME,
+    ) -> BOOL;
+    pub fn GetPriorityClass(h: HANDLE) -> u32;
+    pub fn SetPriorityClass(h: HANDLE, class: u32) -> BOOL;
+    pub fn SetProcessInformation(h: HANDLE, class: i32, info: *const c_void, size: u32) -> BOOL;
+    pub fn TerminateProcess(h: HANDLE, code: u32) -> BOOL;
+    pub fn QueryFullProcessImageNameW(h: HANDLE, flags: u32, buf: *mut u16, size: *mut u32)
+    -> BOOL;
+    pub fn K32EmptyWorkingSet(h: HANDLE) -> BOOL;
+    pub fn QueryProcessCycleTime(h: HANDLE, cycles: *mut u64) -> BOOL;
+    pub fn K32GetProcessMemoryInfo(
+        h: HANDLE,
+        counters: *mut PROCESS_MEMORY_COUNTERS,
+        cb: u32,
+    ) -> BOOL;
+    pub fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> HANDLE;
+    pub fn Process32FirstW(snap: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn Process32NextW(snap: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn GlobalMemoryStatusEx(status: *mut MEMORYSTATUSEX) -> BOOL;
+    pub fn CreateMutexW(attrs: *const c_void, owner: BOOL, name: *const u16) -> HANDLE;
+    pub fn CreateEventW(
+        attrs: *const c_void,
+        manual: BOOL,
+        initial: BOOL,
+        name: *const u16,
+    ) -> HANDLE;
+    pub fn OpenEventW(access: u32, inherit: BOOL, name: *const u16) -> HANDLE;
+    pub fn SetEvent(h: HANDLE) -> BOOL;
+    pub fn ResetEvent(h: HANDLE) -> BOOL;
+    pub fn SetThreadExecutionState(flags: u32) -> u32;
+    pub fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    pub fn OpenProcessToken(h: HANDLE, access: u32, token: *mut HANDLE) -> BOOL;
+    pub fn LookupPrivilegeValueW(system: *const u16, name: *const u16, luid: *mut LUID) -> BOOL;
+    pub fn AdjustTokenPrivileges(
+        token: HANDLE,
+        disable_all: BOOL,
+        new: *const TOKEN_PRIVILEGES1,
+        len: u32,
+        prev: *mut c_void,
+        ret: *mut u32,
+    ) -> BOOL;
+    pub fn GetTokenInformation(
+        token: HANDLE,
+        class: i32,
+        info: *mut c_void,
+        len: u32,
+        ret: *mut u32,
+    ) -> BOOL;
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    pub fn NtSetSystemInformation(class: i32, info: *mut c_void, len: u32) -> i32;
+    pub fn NtQueryInformationProcess(
+        h: HANDLE,
+        class: i32,
+        info: *mut c_void,
+        len: u32,
+        ret: *mut u32,
+    ) -> i32;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    pub fn RegisterClassExW(wc: *const WNDCLASSEXW) -> u16;
+    pub fn CreateWindowExW(
+        ex_style: u32,
+        class: *const u16,
+        name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: HWND,
+        menu: HMENU,
+        inst: HINSTANCE,
+        param: *const c_void,
+    ) -> HWND;
+    pub fn DefWindowProcW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
+    pub fn DestroyWindow(hwnd: HWND) -> BOOL;
+    pub fn PeekMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32, remove: u32) -> BOOL;
+    pub fn TranslateMessage(msg: *const MSG) -> BOOL;
+    pub fn DispatchMessageW(msg: *const MSG) -> LRESULT;
+    pub fn PostMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> BOOL;
+    pub fn MsgWaitForMultipleObjects(
+        count: u32,
+        handles: *const HANDLE,
+        wait_all: BOOL,
+        ms: u32,
+        mask: u32,
+    ) -> u32;
+    pub fn RegisterWindowMessageW(name: *const u16) -> u32;
+    pub fn CreatePopupMenu() -> HMENU;
+    pub fn AppendMenuW(menu: HMENU, flags: u32, id: usize, text: *const u16) -> BOOL;
+    pub fn TrackPopupMenu(
+        menu: HMENU,
+        flags: u32,
+        x: i32,
+        y: i32,
+        reserved: i32,
+        hwnd: HWND,
+        rect: *const c_void,
+    ) -> i32;
+    pub fn DestroyMenu(menu: HMENU) -> BOOL;
+    pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+    pub fn GetForegroundWindow() -> HWND;
+    pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
+    pub fn EnumWindows(cb: unsafe extern "system" fn(HWND, LPARAM) -> BOOL, l: LPARAM) -> BOOL;
+    pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    pub fn GetWindowTextLengthW(hwnd: HWND) -> i32;
+    pub fn GetCursorPos(p: *mut POINT) -> BOOL;
+    pub fn CreateIcon(
+        inst: HINSTANCE,
+        w: i32,
+        h: i32,
+        planes: u8,
+        bpp: u8,
+        and: *const u8,
+        xor: *const u8,
+    ) -> HICON;
+    pub fn DestroyIcon(icon: HICON) -> BOOL;
+    pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    pub fn FindWindowW(class: *const u16, title: *const u16) -> HWND;
+    pub fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
+    pub fn GetSystemMetrics(index: i32) -> i32;
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    pub fn DwmSetWindowAttribute(hwnd: HWND, attr: u32, value: *const c_void, size: u32) -> i32;
+}
+
+pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+pub const DWMWA_CAPTION_COLOR: u32 = 35;
+pub const DWMWA_TEXT_COLOR: u32 = 36;
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    pub fn Shell_NotifyIconW(msg: u32, data: *const NOTIFYICONDATAW) -> BOOL;
+    pub fn ShellExecuteW(
+        hwnd: HWND,
+        op: *const u16,
+        file: *const u16,
+        params: *const u16,
+        dir: *const u16,
+        show: i32,
+    ) -> HINSTANCE;
+}
+
+/// NUL-terminated UTF-16 for Win32 string parameters.
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Copy `s` into a fixed UTF-16 buffer, truncating and NUL-terminating.
+pub fn fill_wide(buf: &mut [u16], s: &str) {
+    let max = buf.len() - 1;
+    let mut n = 0;
+    for ch in s.encode_utf16().take(max) {
+        buf[n] = ch;
+        n += 1;
+    }
+    buf[n] = 0;
+}
+
+/// Owned process/event handle, closed on drop.
+pub struct Handle(pub HANDLE);
+
+impl Handle {
+    pub fn is_valid(&self) -> bool {
+        self.0 != 0 && self.0 != INVALID_HANDLE_VALUE
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if self.is_valid() {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}

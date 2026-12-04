@@ -1,0 +1,114 @@
+//! Files the watcher shares with the window: a live status and a crash-safe session record.
+use super::brain::Phase;
+use crate::config::data_dir;
+use crate::sys::memory::MemInfo;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub fn status_path() -> PathBuf {
+    data_dir().join("status.json")
+}
+
+pub fn session_path() -> PathBuf {
+    data_dir().join("session.json")
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct UnitStatus {
+    pub label: String,
+    pub group: String,
+    pub phase: Option<Phase>,
+    pub quiet_secs: u64,
+    pub ram_mb: f64,
+    pub cpu: f64,
+    pub procs: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GameStatus {
+    pub name: String,
+    pub pid: u32,
+    pub ram_mb: f64,
+}
+
+/// Written by the watcher every tick, read by the window.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Status {
+    pub running: bool,
+    pub watcher_pid: u32,
+    pub updated_at: u64,
+    pub started_at: u64,
+    pub mem: MemInfo,
+    pub free_at_start_gb: f64,
+    pub freed_at_start_gb: f64,
+    pub units: Vec<UnitStatus>,
+    pub games: Vec<GameStatus>,
+    pub log: Vec<String>,
+}
+
+impl Status {
+    pub fn load() -> Option<Status> {
+        serde_json::from_str(&std::fs::read_to_string(status_path()).ok()?).ok()
+    }
+
+    pub fn save(&self) {
+        write_atomic(
+            &status_path(),
+            &serde_json::to_string(self).unwrap_or_default(),
+        );
+    }
+
+    /// True when the watcher wrote recently (it ticks every few seconds).
+    pub fn is_live(&self) -> bool {
+        self.running && unix_now().saturating_sub(self.updated_at) < 30
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Touched {
+    pub pid: u32,
+    /// Process creation time, so a recycled pid is never "restored".
+    pub created: u64,
+    pub priority: u32,
+}
+
+/// What gaming mode changed, saved as it goes so a crash or reboot can still be undone.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SessionFile {
+    pub started_at: u64,
+    pub prev_power_plan: Option<String>,
+    pub stopped_services: Vec<String>,
+    pub relaunch: Vec<String>,
+    pub touched: Vec<Touched>,
+}
+
+impl SessionFile {
+    pub fn load() -> Option<SessionFile> {
+        serde_json::from_str(&std::fs::read_to_string(session_path()).ok()?).ok()
+    }
+
+    pub fn save(&self) {
+        write_atomic(
+            &session_path(),
+            &serde_json::to_string_pretty(self).unwrap_or_default(),
+        );
+    }
+
+    pub fn delete() {
+        let _ = std::fs::remove_file(session_path());
+    }
+}
+
+pub fn write_atomic(path: &std::path::Path, text: &str) {
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
