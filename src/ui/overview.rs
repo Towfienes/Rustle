@@ -812,14 +812,14 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(raw, |ui| {
-                let resp = ui.interact(row, ui.id().with("row"), Sense::click());
+                let resp = ui.interact(row, ui.scope_id().with("row"), Sense::click());
                 let hovered = if by_pointer {
                     ui.rect_contains_pointer(row)
                 } else {
                     resp.hovered()
                 };
                 if hovered {
-                    ui.interact(button, ui.id().with("rest"), Sense::click());
+                    ui.interact(button, ui.scope_id().with("rest"), Sense::click());
                 }
                 got.push(hovered);
             });
