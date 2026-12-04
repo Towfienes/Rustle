@@ -296,6 +296,13 @@ pub fn scan() -> Vec<Item> {
     items
 }
 
+/// Only what starts with Windows (Run keys and Startup folders), for the Startup page.
+pub fn startup_items() -> Vec<Item> {
+    let mut items = Vec::new();
+    scan_startup(&mut items);
+    items
+}
+
 fn scan_startup(items: &mut Vec<Item>) {
     let sources = [
         (Hive::HKCU, RUN, format!(r"{APPROVED}\Run")),

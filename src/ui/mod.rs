@@ -8,6 +8,7 @@ mod memory;
 pub mod monitor;
 mod overview;
 mod settings;
+mod startup;
 pub mod theme;
 
 use crate::config::Config;
@@ -82,6 +83,7 @@ pub struct App {
     mem_selected: Option<String>,
     disk: disk::DiskState,
     clean: clean::CleanState,
+    startup: startup::StartupState,
     // lists page
     running_names: Vec<String>,
     new_entry: std::collections::HashMap<usize, String>,
@@ -151,6 +153,7 @@ impl App {
                 "memory" => Page::Memory,
                 "disk" => Page::Disk,
                 "clean" => Page::Clean,
+                "startup" => Page::Startup,
                 "lists" => Page::Lists,
                 "debloat" => Page::Debloat,
                 "settings" => Page::Settings,
@@ -182,6 +185,7 @@ impl App {
             mem_selected: None,
             disk: disk::DiskState::default(),
             clean: clean::CleanState::default(),
+            startup: startup::StartupState::default(),
             running_names: Vec::new(),
             new_entry: Default::default(),
             items: None,
@@ -335,7 +339,8 @@ impl App {
         group_label(ui, "Optimize");
         let clean_badge = self.clean.badge();
         self.nav(ui, Page::Clean, Icon::Sparkle, "Clean", &clean_badge);
-        self.nav(ui, Page::Startup, Icon::Power, "Startup", "soon");
+        let startup_badge = self.startup.badge();
+        self.nav(ui, Page::Startup, Icon::Power, "Startup", &startup_badge);
         self.nav(ui, Page::Debloat, Icon::Shield, "Debloat", "");
 
         // Settings and the freed card sit at the bottom: settings row 38, gap 10, card ~96, margin 16
@@ -664,24 +669,6 @@ fn nav_item(ui: &mut Ui, icon: Icon, label: &str, trail: &str, selected: bool) -
 }
 
 /// Honest stand-in for the pages that land in later versions.
-fn coming(ui: &mut Ui, title: &str, version: &str, what: &str) {
-    page_title(ui, title, None);
-    ui.add_space(18.0);
-    card(ui, |ui| {
-        ui.add_space(30.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(format!("Coming in {version}"))
-                    .size(18.0)
-                    .family(semibold()),
-            );
-            ui.add_space(4.0);
-            ui.label(dim(what));
-        });
-        ui.add_space(30.0);
-    });
-}
-
 /// Page heading with an optional status chip after it.
 pub fn page_title(ui: &mut Ui, title: &str, chip: Option<(&str, egui::Color32)>) {
     ui.horizontal(|ui| {
@@ -745,12 +732,7 @@ impl eframe::App for App {
                         Page::Memory => memory::show(self, ui),
                         Page::Disk => disk::show(self, ui),
                         Page::Clean => clean::show(self, ui),
-                        Page::Startup => coming(
-                            ui,
-                            "Startup",
-                            "v0.4",
-                            "See what slows your boot and drag it onto the sleep shelf.",
-                        ),
+                        Page::Startup => startup::show(self, ui),
                         Page::Debloat => debloat::show(self, ui),
                         Page::Settings | Page::Lists => settings::show(self, ui),
                     });
