@@ -268,7 +268,7 @@ const NOISY: &[&str] = &[
 ];
 const KEEP_STARTUP: &[&str] = &["securityhealth", "rustle"];
 
-fn looks_noisy(s: &str) -> bool {
+pub fn looks_noisy(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
     NOISY.iter().any(|n| s.contains(n))
 }
