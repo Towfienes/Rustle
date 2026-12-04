@@ -7,5 +7,6 @@ pub mod gpu;
 pub mod icons;
 pub mod memory;
 pub mod process;
+pub mod scan;
 pub mod system;
 pub mod tray;

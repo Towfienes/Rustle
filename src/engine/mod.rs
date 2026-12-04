@@ -2,6 +2,7 @@
 //! unit-tested; `session` applies their decisions to the system.
 pub mod brain;
 pub mod command;
+pub mod disk;
 pub mod games;
 pub mod history;
 pub mod session;

@@ -287,6 +287,27 @@ pub struct SYSTEMTIME {
 
 pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
+#[repr(C)]
+pub struct WIN32_FIND_DATAW {
+    pub attributes: u32,
+    pub created: FILETIME,
+    pub accessed: FILETIME,
+    pub written: FILETIME,
+    pub size_high: u32,
+    pub size_low: u32,
+    pub reserved0: u32,
+    pub reserved1: u32,
+    pub name: [u16; 260],
+    pub alt_name: [u16; 14],
+    pub file_type: u32,
+    pub creator_type: u32,
+    pub finder_flags: u16,
+}
+
+pub const FIND_EX_INFO_BASIC: i32 = 1;
+pub const FIND_EX_SEARCH_NAME_MATCH: i32 = 0;
+pub const FIND_FIRST_EX_LARGE_FETCH: u32 = 2;
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
@@ -340,6 +361,16 @@ unsafe extern "system" {
     pub fn SetThreadExecutionState(flags: u32) -> u32;
     pub fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     pub fn GetLocalTime(t: *mut SYSTEMTIME);
+    pub fn FindFirstFileExW(
+        name: *const u16,
+        level: i32,
+        data: *mut WIN32_FIND_DATAW,
+        search: i32,
+        filter: *mut c_void,
+        flags: u32,
+    ) -> HANDLE;
+    pub fn FindNextFileW(h: HANDLE, data: *mut WIN32_FIND_DATAW) -> BOOL;
+    pub fn FindClose(h: HANDLE) -> BOOL;
     pub fn GetSystemTimes(idle: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
 }
 
