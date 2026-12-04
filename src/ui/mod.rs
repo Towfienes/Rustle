@@ -64,8 +64,15 @@ pub struct App {
     sort_ram: bool,
     expanded: Option<String>,
     confirm_end: Option<monitor::AppRow>,
+    table_order: crate::engine::treemap::StableOrder,
+    /// Where the table was last frame: the pointer over it freezes the order.
+    table_rect: Option<Rect>,
+    icons: std::collections::HashMap<String, TextureHandle>,
     // memory
     mem_order: crate::engine::treemap::StableOrder,
+    /// last map layout and where it was drawn; held still while the pointer is on the map
+    mem_layout: Vec<(String, crate::engine::treemap::Rect)>,
+    mem_area: Option<Rect>,
     mem_selected: Option<String>,
     // lists page
     running_names: Vec<String>,
@@ -151,10 +158,15 @@ impl App {
             mode_menu: false,
             range: 0,
             filter: 0,
-            sort_ram: false,
+            sort_ram: true,
             expanded: None,
             confirm_end: None,
+            table_order: Default::default(),
+            table_rect: None,
+            icons: Default::default(),
             mem_order: Default::default(),
+            mem_layout: Vec::new(),
+            mem_area: None,
             mem_selected: None,
             running_names: Vec::new(),
             new_entry: Default::default(),
@@ -206,7 +218,18 @@ impl App {
     fn poll(&mut self, ctx: &egui::Context) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Live(s) => self.live = Some(*s),
+                Msg::Live(mut s) => {
+                    for (name, px) in std::mem::take(&mut s.new_icons) {
+                        let size = crate::sys::icons::SIZE as usize;
+                        let tex = ctx.load_texture(
+                            format!("icon-{name}"),
+                            egui::ColorImage::from_rgba_unmultiplied([size, size], &px),
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.icons.insert(name, tex);
+                    }
+                    self.live = Some(*s);
+                }
                 Msg::Scan(items) => {
                     self.items = Some(items);
                     self.scanning = false;

@@ -4,6 +4,7 @@ pub mod browsers;
 pub mod events;
 pub mod ffi;
 pub mod gpu;
+pub mod icons;
 pub mod memory;
 pub mod process;
 pub mod system;

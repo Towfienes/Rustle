@@ -566,9 +566,8 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, size: f32, icon: Icon, color: Color
     }
 }
 
-/// A little coloured square with the app's first letter: stands in for exe icons.
-pub fn avatar(ui: &mut Ui, name: &str, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+/// A little coloured square with the app's first letter, for apps whose exe has no icon.
+pub fn avatar_at(ui: &Ui, rect: Rect, name: &str, color: Color32) {
     ui.painter().rect(
         rect,
         6.0,
@@ -604,4 +603,31 @@ pub fn fmt_dur(secs: u64) -> String {
         60..3600 => format!("{} min", secs / 60),
         _ => format!("{} h {} min", secs / 3600, (secs % 3600) / 60),
     }
+}
+
+/// One line, cut with "…" when it does not fit.
+pub fn elide(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    width: f32,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let full = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), color);
+    if full.size().x <= width {
+        return full;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = chars.len();
+    while n > 1 {
+        n -= 1;
+        let s: String = chars[..n].iter().collect::<String>() + "…";
+        let g = ui.painter().layout_no_wrap(s, font.clone(), color);
+        if g.size().x <= width {
+            return g;
+        }
+    }
+    ui.painter().layout_no_wrap("…".into(), font, color)
 }

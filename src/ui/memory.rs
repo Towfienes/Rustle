@@ -265,6 +265,7 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
         });
     }
     tiles.retain(|t| t.ram_mb >= 20.0);
+    fold_small(&mut tiles);
     for t in &mut tiles {
         t.members.sort_by(|a, b| b.1.total_cmp(&a.1));
     }
@@ -387,6 +388,47 @@ fn ram_bar_card(ui: &mut Ui, live: &Snapshot, floor_gb: f64) {
     });
 }
 
+/// Tiles too small to read (or past the twelfth) go into "Other", so every tile can show its
+/// name and number and the map stays calm. Games always keep their own tile.
+fn fold_small(tiles: &mut Vec<Tile>) {
+    let total: f64 = tiles.iter().map(|t| t.ram_mb).sum();
+    let min = (total * 0.03).max(150.0);
+    tiles.sort_by(|a, b| b.ram_mb.total_cmp(&a.ram_mb));
+    let mut keep = Vec::new();
+    let mut folded = Vec::new();
+    for t in tiles.drain(..) {
+        let small = t.ram_mb < min || keep.len() >= 11;
+        if t.key != "other" && t.state != State::Game && small {
+            folded.push(t);
+        } else {
+            keep.push(t);
+        }
+    }
+    if !folded.is_empty() {
+        let pos = keep.iter().position(|t| t.key == "other");
+        let other = match pos {
+            Some(i) => &mut keep[i],
+            None => {
+                keep.push(Tile {
+                    key: "other".into(),
+                    title: String::new(),
+                    state: State::Mixed,
+                    ram_mb: 0.0,
+                    units: vec![],
+                    members: vec![],
+                });
+                keep.last_mut().unwrap()
+            }
+        };
+        for t in folded {
+            other.ram_mb += t.ram_mb;
+            other.members.push((t.title, t.ram_mb));
+        }
+        other.title = format!("Other {} apps", other.members.len());
+    }
+    *tiles = keep;
+}
+
 fn tiles_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
@@ -409,26 +451,43 @@ fn tiles_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
         });
         ui.add_space(10.0);
 
-        let items: Vec<(String, f64)> = tiles.iter().map(|t| (t.key.clone(), t.ram_mb)).collect();
-        let order: Vec<String> = app.mem_order.update(&items, 0.15).to_vec();
-        let ordered: Vec<&Tile> = order
-            .iter()
-            .filter_map(|k| tiles.iter().find(|t| &t.key == k))
-            .collect();
         // fill the window, never shorter than a readable map
         let h = (ui.available_height() - 36.0).clamp(320.0, 640.0);
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-        let values: Vec<f64> = ordered.iter().map(|t| t.ram_mb).collect();
-        let rects = treemap::squarify(
-            &values,
-            TRect {
-                x: area.left(),
-                y: area.top(),
-                w: area.width() + GAP,
-                h: area.height() + GAP,
-            },
-        );
-        for (t, r) in ordered.iter().zip(rects) {
+        // While the pointer is on the map the layout holds still, so a click always lands on
+        // the tile under it. Numbers keep updating; positions wait until the pointer leaves.
+        let frozen = ui
+            .ctx()
+            .pointer_hover_pos()
+            .is_some_and(|p| area.contains(p))
+            && app.mem_area == Some(area)
+            && !app.mem_layout.is_empty();
+        if !frozen {
+            let items: Vec<(String, f64)> =
+                tiles.iter().map(|t| (t.key.clone(), t.ram_mb)).collect();
+            let order: Vec<String> = app.mem_order.update(&items, 0.15, false).to_vec();
+            let values: Vec<f64> = order
+                .iter()
+                .map(|k| tiles.iter().find(|t| &t.key == k).map_or(0.0, |t| t.ram_mb))
+                .collect();
+            let rects = treemap::squarify(
+                &values,
+                TRect {
+                    x: area.left(),
+                    y: area.top(),
+                    w: area.width() + GAP,
+                    h: area.height() + GAP,
+                },
+            );
+            app.mem_layout = order.into_iter().zip(rects).collect();
+            app.mem_area = Some(area);
+        }
+        let placed: Vec<(&Tile, TRect)> = app
+            .mem_layout
+            .iter()
+            .filter_map(|(k, r)| tiles.iter().find(|t| &t.key == k).map(|t| (t, *r)))
+            .collect();
+        for (t, r) in placed {
             // glide to the new size
             let id = ui.scope_id().with(("tile", &t.key));
             let a = |n: &str, v: f32| ui.ctx().animate_value_with_time(id.with(n), v, 0.3);
@@ -489,6 +548,34 @@ fn paint_tile(ui: &Ui, rect: Rect, t: &Tile, selected: bool, hovered: bool) {
     let tiny = rect.width() < 56.0 || rect.height() < 44.0;
     let text_c = mix(TEXT, color, 0.15);
     let clip = ui.painter_at(rect.shrink(4.0));
+    let short = !tiny && rect.height() < 72.0;
+    if short {
+        // name left, number right, on one line
+        let (num, _) = if t.ram_mb >= 1024.0 {
+            (format!("{:.1}", t.ram_mb / 1024.0), "GB")
+        } else {
+            (format!("{:.0}", t.ram_mb), "MB")
+        };
+        let ng = ui
+            .painter()
+            .layout_no_wrap(num, FontId::new(15.0, semibold()), TEXT);
+        let nw = ng.size().x;
+        clip.galley(
+            pos2(inner.right() - nw, rect.center().y - ng.size().y / 2.0),
+            ng,
+            TEXT,
+        );
+        let room = inner.width() - nw - 8.0;
+        if room > 24.0 {
+            let title_g = elide(ui, &t.title, FontId::new(13.0, semibold()), room, text_c);
+            clip.galley(
+                pos2(inner.left(), rect.center().y - title_g.size().y / 2.0),
+                title_g,
+                text_c,
+            );
+        }
+        return;
+    }
     if !tiny {
         let title_g = elide(
             ui,
@@ -542,33 +629,6 @@ fn paint_tile(ui: &Ui, rect: Rect, t: &Tile, selected: bool, hovered: bool) {
             DIM,
         );
     }
-}
-
-/// One line, cut with "…" when it does not fit.
-fn elide(
-    ui: &Ui,
-    text: &str,
-    font: FontId,
-    width: f32,
-    color: Color32,
-) -> std::sync::Arc<egui::Galley> {
-    let full = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font.clone(), color);
-    if full.size().x <= width {
-        return full;
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut n = chars.len();
-    while n > 1 {
-        n -= 1;
-        let s: String = chars[..n].iter().collect::<String>() + "…";
-        let g = ui.painter().layout_no_wrap(s, font.clone(), color);
-        if g.size().x <= width {
-            return g;
-        }
-    }
-    ui.painter().layout_no_wrap("…".into(), font, color)
 }
 
 fn dashed_rect(p: &egui::Painter, r: Rect, c: Color32) {

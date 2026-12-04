@@ -109,30 +109,47 @@ fn place(row: &[(usize, f64)], free: Rect, out: &mut [Rect]) -> Rect {
     }
 }
 
-/// Keeps tiles in place: the order only changes when some tile's size moved more than
-/// `threshold` (0.15 = 15%) since the last reorder, or tiles came or went.
+/// Keeps tiles and rows in place so they can be clicked. Nothing moves while `frozen` (the
+/// pointer is over them). Otherwise an item only overtakes the one before it once it is more
+/// than `threshold` (0.15 = 15%) bigger; items that come and go slot in without reshuffling
+/// the rest.
 #[derive(Default)]
 pub struct StableOrder {
     keys: Vec<String>,
-    at_reorder: Vec<f64>,
 }
 
 impl StableOrder {
     /// `items` are (key, value). Returns the keys in display order.
-    pub fn update(&mut self, items: &[(String, f64)], threshold: f64) -> &[String] {
-        let same_set =
-            items.len() == self.keys.len() && items.iter().all(|(k, _)| self.keys.contains(k));
-        let moved = same_set
-            && self.keys.iter().zip(&self.at_reorder).any(|(k, old)| {
-                let now = items.iter().find(|(x, _)| x == k).map_or(0.0, |(_, v)| *v);
-                let base = old.abs().max(1e-9);
-                (now - old).abs() / base > threshold
-            });
-        if !same_set || moved {
-            let mut sorted = items.to_vec();
-            sorted.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-            self.keys = sorted.iter().map(|(k, _)| k.clone()).collect();
-            self.at_reorder = sorted.iter().map(|(_, v)| *v).collect();
+    pub fn update(&mut self, items: &[(String, f64)], threshold: f64, frozen: bool) -> &[String] {
+        let value = |k: &str| items.iter().find(|(x, _)| x == k).map(|(_, v)| *v);
+        self.keys.retain(|k| value(k).is_some());
+        for (k, v) in items {
+            if self.keys.contains(k) {
+                continue;
+            }
+            // newcomers go where their size puts them (at the end while frozen)
+            let at = if frozen {
+                self.keys.len()
+            } else {
+                self.keys
+                    .iter()
+                    .position(|x| value(x).unwrap_or(0.0) < *v)
+                    .unwrap_or(self.keys.len())
+            };
+            self.keys.insert(at, k.clone());
+        }
+        if frozen {
+            return &self.keys;
+        }
+        // bubble only clear overtakes, one pass per update: calm, never a full reshuffle
+        for i in 1..self.keys.len() {
+            let (prev, cur) = (
+                value(&self.keys[i - 1]).unwrap_or(0.0),
+                value(&self.keys[i]).unwrap_or(0.0),
+            );
+            if cur > prev * (1.0 + threshold) {
+                self.keys.swap(i - 1, i);
+            }
         }
         &self.keys
     }
@@ -187,26 +204,51 @@ mod tests {
     }
 
     #[test]
-    fn order_holds_until_a_change_over_threshold() {
+    fn order_holds_until_a_clear_overtake() {
         let mut o = StableOrder::default();
+        let t = 0.15;
         assert_eq!(
-            o.update(&items(&[("a", 10.0), ("b", 9.0)]), 0.15),
+            o.update(&items(&[("a", 10.0), ("b", 9.0)]), t, false),
             ["a", "b"]
         );
-        // b grows 10%: b is now bigger, but the tiles stay put
+        // b is now a little bigger: stays put
         assert_eq!(
-            o.update(&items(&[("a", 10.0), ("b", 9.9)]), 0.15),
+            o.update(&items(&[("a", 10.0), ("b", 11.0)]), t, false),
             ["a", "b"]
         );
-        // b grows 20% over its last reorder size: re-sort
+        // b is 20% bigger: it overtakes
         assert_eq!(
-            o.update(&items(&[("a", 10.0), ("b", 10.9)]), 0.15),
+            o.update(&items(&[("a", 10.0), ("b", 12.0)]), t, false),
             ["b", "a"]
         );
-        // a tile appears: re-sort
+    }
+
+    #[test]
+    fn newcomers_slot_in_and_leavers_close_the_gap() {
+        let mut o = StableOrder::default();
+        let t = 0.15;
+        o.update(&items(&[("a", 30.0), ("b", 20.0), ("c", 10.0)]), t, false);
         assert_eq!(
-            o.update(&items(&[("a", 10.0), ("b", 10.9), ("c", 20.0)]), 0.15),
-            ["c", "b", "a"]
+            o.update(
+                &items(&[("a", 30.0), ("b", 20.0), ("c", 10.0), ("n", 15.0)]),
+                t,
+                false
+            ),
+            ["a", "b", "n", "c"]
+        );
+        assert_eq!(
+            o.update(&items(&[("a", 30.0), ("n", 15.0), ("c", 10.0)]), t, false),
+            ["a", "n", "c"]
+        );
+    }
+
+    #[test]
+    fn nothing_moves_while_frozen() {
+        let mut o = StableOrder::default();
+        o.update(&items(&[("a", 10.0), ("b", 9.0)]), 0.15, false);
+        assert_eq!(
+            o.update(&items(&[("a", 1.0), ("b", 50.0), ("z", 99.0)]), 0.15, true),
+            ["a", "b", "z"]
         );
     }
 }

@@ -557,3 +557,71 @@ pub struct PERFORMANCE_INFORMATION {
 
 pub const GWL_STYLE: i32 = -16;
 pub const WS_CAPTION: u32 = 0x00C0_0000;
+
+// ---- app icons ----
+#[repr(C)]
+#[derive(Default)]
+#[allow(non_snake_case)]
+pub struct ICONINFO {
+    pub fIcon: BOOL,
+    pub xHotspot: u32,
+    pub yHotspot: u32,
+    pub hbmMask: isize,
+    pub hbmColor: isize,
+}
+
+#[repr(C)]
+#[derive(Default)]
+#[allow(non_snake_case)]
+pub struct BITMAPINFOHEADER {
+    pub biSize: u32,
+    pub biWidth: i32,
+    pub biHeight: i32,
+    pub biPlanes: u16,
+    pub biBitCount: u16,
+    pub biCompression: u32,
+    pub biSizeImage: u32,
+    pub biXPelsPerMeter: i32,
+    pub biYPelsPerMeter: i32,
+    pub biClrUsed: u32,
+    pub biClrImportant: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+#[allow(non_snake_case)]
+pub struct BITMAPINFO {
+    pub bmiHeader: BITMAPINFOHEADER,
+    pub bmiColors: [u32; 3],
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    pub fn PrivateExtractIconsW(
+        file: *const u16,
+        index: i32,
+        cx: i32,
+        cy: i32,
+        icons: *mut HICON,
+        ids: *mut u32,
+        count: u32,
+        flags: u32,
+    ) -> u32;
+    pub fn GetIconInfo(icon: HICON, info: *mut ICONINFO) -> BOOL;
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    pub fn CreateCompatibleDC(hdc: isize) -> isize;
+    pub fn DeleteDC(hdc: isize) -> BOOL;
+    pub fn DeleteObject(obj: isize) -> BOOL;
+    pub fn GetDIBits(
+        hdc: isize,
+        bitmap: isize,
+        start: u32,
+        lines: u32,
+        bits: *mut u8,
+        info: *mut BITMAPINFO,
+        usage: u32,
+    ) -> i32;
+}
