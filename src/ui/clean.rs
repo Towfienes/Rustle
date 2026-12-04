@@ -5,6 +5,7 @@ use super::{App, page_title};
 use crate::engine::clean::Tier;
 use crate::engine::disk::{fmt_bytes, group_digits};
 use crate::sys::clean::{self, How, Outcome, Target, What};
+use crate::sys::installed::{self, InstalledApp};
 use eframe::egui::{
     self, Align2, FontFamily, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -30,6 +31,10 @@ pub struct CleanState {
     selected: Option<String>,
     hold_from: Option<f64>,
     result: Option<String>,
+    /// Installed apps, least used first, and whether last runs are known.
+    apps: Option<(Vec<InstalledApp>, bool)>,
+    apps_rx: Option<Receiver<(Vec<InstalledApp>, bool)>>,
+    apps_all: bool,
 }
 
 impl CleanState {
@@ -182,6 +187,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 safe_card(ui, &mut app.clean, &safe, safe_ready);
                 ui.add_space(14.0);
                 review_card(ui, &mut app.clean, &review);
+                ui.add_space(14.0);
+                apps_card(ui, &mut app.clean);
             });
         });
         ui.add_space(16.0);
@@ -514,6 +521,151 @@ fn side(ui: &mut Ui, st: &CleanState, targets: &[Target]) {
                 let _ = std::fs::write(&log, "");
             }
             let _ = std::process::Command::new("notepad.exe").arg(log).spawn();
+        }
+    });
+}
+
+fn ago(secs: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let days = now.saturating_sub(secs) / 86_400;
+    match days {
+        0 => "used today".into(),
+        1 => "used yesterday".into(),
+        2..60 => format!("last used {days} days ago"),
+        _ => format!("last used {} months ago", days / 30),
+    }
+}
+
+/// Apps you rarely open, least used first. Uninstall starts the app's own uninstaller.
+fn apps_card(ui: &mut Ui, st: &mut CleanState) {
+    let ctx = ui.ctx().clone();
+    if let Some(rx) = &st.apps_rx
+        && let Ok(v) = rx.try_recv()
+    {
+        st.apps = Some(v);
+        st.apps_rx = None;
+    }
+    if st.apps.is_none() && st.apps_rx.is_none() {
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(installed::list());
+            c.request_repaint();
+        });
+        st.apps_rx = Some(rx);
+    }
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            title(ui, "Apps you rarely open");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if button(ui, "Look again", Tone::Quiet, st.apps_rx.is_none()).clicked() {
+                    st.apps = None;
+                }
+            });
+        });
+        ui.label(dim(
+            "Uninstall opens the app's own uninstaller, so you finish it there. Rustle never deletes an app's folder.",
+        ));
+        ui.add_space(8.0);
+        let Some((apps, known)) = st.apps.clone() else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(dim("Reading installed apps..."));
+            });
+            return;
+        };
+        if !known {
+            ui.label(
+                RichText::new(
+                    "Windows did not say when apps last ran (it needs admin), so this list is by size.",
+                )
+                .size(12.0)
+                .color(WARN),
+            );
+            ui.add_space(6.0);
+        }
+        let shown = if st.apps_all {
+            apps.len()
+        } else {
+            apps.len().min(8)
+        };
+        for a in &apps[..shown] {
+            let w = ui.available_width();
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::hover());
+            if resp.hovered() {
+                ui.painter()
+                    .rect(rect, 8.0, SURFACE_HI, Stroke::NONE, StrokeKind::Inside);
+            }
+            let x = rect.left() + 12.0;
+            let text_w = (rect.width() - 12.0 - 220.0).max(60.0);
+            let g = elide(ui, &a.name, FontId::new(13.5, semibold()), text_w, TEXT);
+            ui.painter().galley(pos2(x, rect.top() + 9.0), g, TEXT);
+            let when = match (known, a.last_used) {
+                (true, Some(t)) => ago(t),
+                (true, None) => "no recent run seen".into(),
+                (false, _) => String::new(),
+            };
+            // Inter has no CJK glyphs; a publisher written in them would draw as boxes
+            let publisher = if a.publisher.chars().all(|c| (c as u32) < 0x0250) {
+                a.publisher.as_str()
+            } else {
+                ""
+            };
+            let sub = [publisher, when.as_str()]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let g = elide(
+                ui,
+                &sub,
+                FontId::new(12.0, FontFamily::Proportional),
+                text_w,
+                FAINT,
+            );
+            ui.painter().galley(pos2(x, rect.top() + 29.0), g, FAINT);
+            if a.bytes > 0 {
+                ui.painter().text(
+                    pos2(rect.right() - 112.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    fmt_bytes(a.bytes),
+                    FontId::new(13.5, medium()),
+                    TEXT,
+                );
+            }
+            let btn = Rect::from_min_size(
+                pos2(rect.right() - 96.0, rect.center().y - 15.0),
+                vec2(90.0, 30.0),
+            );
+            let clicked = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(btn), |ui| {
+                    button(ui, "Uninstall", Tone::Quiet, true).clicked()
+                })
+                .inner;
+            if clicked {
+                st.result = Some(if installed::uninstall(a) {
+                    format!(
+                        "Opened {}'s uninstaller. Press Look again when it is done.",
+                        a.name
+                    )
+                } else {
+                    format!("{} has no uninstaller Windows could start.", a.name)
+                });
+            }
+        }
+        if apps.len() > 8 {
+            ui.add_space(6.0);
+            let label = if st.apps_all {
+                "Show fewer".to_string()
+            } else {
+                format!("Show all {}", apps.len())
+            };
+            if button(ui, &label, Tone::Quiet, true).clicked() {
+                st.apps_all = !st.apps_all;
+            }
         }
     });
 }

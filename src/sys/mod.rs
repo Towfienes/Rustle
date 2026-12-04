@@ -7,6 +7,7 @@ pub mod events;
 pub mod ffi;
 pub mod gpu;
 pub mod icons;
+pub mod installed;
 pub mod memory;
 pub mod process;
 pub mod scan;
