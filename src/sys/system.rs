@@ -79,8 +79,18 @@ pub fn relaunch_elevated(args: &str) -> bool {
     r > 32
 }
 
-pub fn task_exists() -> bool {
-    run_ok("schtasks.exe", &["/Query", "/TN", TASK_NAME])
+/// The task exists and starts this very exe. After the exe is moved or a new
+/// version lands elsewhere, the old task would silently start the old copy.
+pub fn task_matches_exe() -> bool {
+    let Some(out) = run("schtasks.exe", &["/Query", "/TN", TASK_NAME, "/XML"]) else {
+        return false;
+    };
+    out.status.success() && task_xml_runs(&String::from_utf8_lossy(&out.stdout), &exe_path())
+}
+
+fn task_xml_runs(xml: &str, exe: &str) -> bool {
+    let want = format!("<command>{}</command>", exe.replace('&', "&amp;")).to_lowercase();
+    xml.to_lowercase().contains(&want)
 }
 
 /// Create the "run with highest privileges" task so later launches skip UAC.
@@ -226,5 +236,14 @@ mod tests {
         let s = "Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)\r\n";
         assert_eq!(parse_scheme_guid(s).as_deref(), Some(HIGH_PERFORMANCE));
         assert_eq!(parse_scheme_guid("nothing here"), None);
+    }
+
+    #[test]
+    fn matches_task_to_exe() {
+        let xml = "<Exec>\r\n  <Command>C:\\Tools\\R&amp;D\\Lullaram.exe</Command>\r\n</Exec>";
+        assert!(task_xml_runs(xml, r"c:\tools\r&d\Lullaram.exe"));
+        assert!(!task_xml_runs(xml, r"C:\Old\Lullaram.exe"));
+        // a longer path that merely starts the same way must not match
+        assert!(!task_xml_runs(xml, r"C:\Tools\R&D\Lullaram"));
     }
 }
