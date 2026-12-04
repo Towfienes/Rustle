@@ -6,7 +6,7 @@ use super::{App, page_title};
 use crate::engine::brain::Phase;
 use crate::engine::command::Command;
 use crate::engine::status::Status;
-use crate::engine::treemap::{self, Rect as TRect};
+use crate::engine::treemap::Rect as TRect;
 use eframe::egui::{
     self, Align, Align2, Color32, FontFamily, FontId, Layout, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, pos2, vec2,
@@ -398,7 +398,9 @@ fn fold_small(tiles: &mut Vec<Tile>) {
     let mut folded = Vec::new();
     for t in tiles.drain(..) {
         let small = t.ram_mb < min || keep.len() >= 11;
-        if t.key != "other" && t.state != State::Game && small {
+        // games and what Rustle rested are the point of the map: they always keep a tile
+        let keep_own = matches!(t.state, State::Game | State::Resting | State::Trimmed);
+        if t.key != "other" && !keep_own && small {
             folded.push(t);
         } else {
             keep.push(t);
@@ -455,54 +457,83 @@ fn tiles_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
         let h = (ui.available_height() - 36.0).clamp(320.0, 640.0);
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
         // While the pointer is on the map the layout holds still, so a click always lands on
-        // the tile under it. Numbers keep updating; positions wait until the pointer leaves.
+        // the tile under it. Small drifts never move blocks; only a real change does.
         let frozen = ui
             .ctx()
             .pointer_hover_pos()
-            .is_some_and(|p| area.contains(p))
-            && app.mem_area == Some(area)
-            && !app.mem_layout.is_empty();
-        if !frozen {
-            let items: Vec<(String, f64)> =
-                tiles.iter().map(|t| (t.key.clone(), t.ram_mb)).collect();
-            let order: Vec<String> = app.mem_order.update(&items, 0.15, false).to_vec();
-            let values: Vec<f64> = order
-                .iter()
-                .map(|k| tiles.iter().find(|t| &t.key == k).map_or(0.0, |t| t.ram_mb))
-                .collect();
-            let rects = treemap::squarify(
-                &values,
-                TRect {
-                    x: area.left(),
-                    y: area.top(),
-                    w: area.width() + GAP,
-                    h: area.height() + GAP,
-                },
-            );
-            app.mem_layout = order.into_iter().zip(rects).collect();
-            app.mem_area = Some(area);
+            .is_some_and(|p| area.contains(p));
+        let items: Vec<(String, f64)> = tiles.iter().map(|t| (t.key.clone(), t.ram_mb)).collect();
+        let layout = app.mem_layout.update(
+            &items,
+            TRect {
+                x: 0.0,
+                y: 0.0,
+                w: area.width() + GAP,
+                h: area.height() + GAP,
+            },
+            0.03,
+            frozen,
+        );
+        // A new layout does not fly tiles across each other: the map dips and comes back
+        // with the blocks in their new places.
+        let now = ui.input(|i| i.time);
+        let version = app.mem_layout.version();
+        if app.mem_version != version {
+            if app.mem_version != 0 {
+                app.mem_relaid_at = now;
+            }
+            app.mem_version = version;
         }
-        let placed: Vec<(&Tile, TRect)> = app
-            .mem_layout
+        let since = (now - app.mem_relaid_at) as f32;
+        let dip = if since < 0.25 {
+            ui.ctx().request_repaint();
+            0.45 + 0.55 * (since / 0.25)
+        } else {
+            1.0
+        };
+        let placed: Vec<(&Tile, TRect)> = layout
             .iter()
             .filter_map(|(k, r)| tiles.iter().find(|t| &t.key == k).map(|t| (t, *r)))
             .collect();
         for (t, r) in placed {
             // glide to the new size
             let id = ui.scope_id().with(("tile", &t.key));
-            let a = |n: &str, v: f32| ui.ctx().animate_value_with_time(id.with(n), v, 0.3);
             let rect = Rect::from_min_size(
-                pos2(a("x", r.x), a("y", r.y)),
-                vec2((a("w", r.w) - GAP).max(0.0), (a("h", r.h) - GAP).max(0.0)),
+                pos2(area.left() + r.x, area.top() + r.y),
+                vec2((r.w - GAP).max(0.0), (r.h - GAP).max(0.0)),
             );
             if rect.width() < 2.0 || rect.height() < 2.0 {
                 continue;
+            }
+            // a tile that was not on the map a moment ago fades in instead of popping
+            // (born at, last frame drawn): missing from the previous frame counts as new
+            let pass = ui.ctx().cumulative_pass_nr();
+            let born = ui.ctx().data_mut(|d| {
+                let slot = d.get_temp_mut_or_insert_with(id.with("life"), || (now, pass));
+                if slot.1 + 1 < pass {
+                    slot.0 = now;
+                }
+                slot.1 = pass;
+                slot.0
+            });
+            let age = (now - born) as f32;
+            let fade = (age / 0.3).clamp(0.0, 1.0);
+            if fade < 1.0 {
+                ui.ctx().request_repaint();
             }
             let selected = app.mem_selected.as_deref() == Some(t.key.as_str());
             let resp = ui
                 .interact(rect, id, Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            paint_tile(ui, rect, t, selected, resp.hovered());
+            paint_tile(
+                ui,
+                rect,
+                t,
+                selected,
+                resp.hovered(),
+                age == 0.0,
+                fade * dip,
+            );
             if resp.clicked() {
                 app.mem_selected = if selected { None } else { Some(t.key.clone()) };
             }
@@ -511,7 +542,7 @@ fn tiles_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
         ui.add_space(8.0);
         ui.label(
             RichText::new(
-                "Click a tile for options · tiles keep their spot until a change is over 15%",
+                "Click a tile for options · tiles hold still while your pointer is on the map",
             )
             .size(12.0)
             .color(FAINT),
@@ -519,9 +550,15 @@ fn tiles_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
     });
 }
 
-fn paint_tile(ui: &Ui, rect: Rect, t: &Tile, selected: bool, hovered: bool) {
+fn paint_tile(ui: &Ui, rect: Rect, t: &Tile, selected: bool, hovered: bool, new: bool, fade: f32) {
     // the colour fades when the state changes: copper rusting to verdigris when an app rests
     let id = ui.scope_id().with(("tile-color", &t.key));
+    if new && matches!(t.state, State::Resting | State::Trimmed) {
+        // a group just split off to rest: start it copper so it visibly rusts
+        for (n, v) in [("r", ACCENT.r()), ("g", ACCENT.g()), ("b", ACCENT.b())] {
+            ui.ctx().animate_value_with_time(id.with(n), v as f32, 0.6);
+        }
+    }
     let target = t.state.color();
     let c = [target.r(), target.g(), target.b()].map(|v| v as f32);
     let r = ui.ctx().animate_value_with_time(id.with("r"), c[0], 0.6);
@@ -535,7 +572,8 @@ fn paint_tile(ui: &Ui, rect: Rect, t: &Tile, selected: bool, hovered: bool) {
     } else {
         Stroke::new(1.0, mix(SURFACE, color, 0.45))
     };
-    let p = ui.painter_at(rect.expand(2.0));
+    let mut p = ui.painter_at(rect.expand(2.0));
+    p.set_opacity(fade);
     p.rect(rect, 10.0, fill, stroke, StrokeKind::Inside);
     if t.state == State::Untouched {
         // dashed edge: Rustle never touches it
@@ -547,7 +585,8 @@ fn paint_tile(ui: &Ui, rect: Rect, t: &Tile, selected: bool, hovered: bool) {
     let small = rect.width() < 92.0 || rect.height() < 70.0;
     let tiny = rect.width() < 56.0 || rect.height() < 44.0;
     let text_c = mix(TEXT, color, 0.15);
-    let clip = ui.painter_at(rect.shrink(4.0));
+    let mut clip = ui.painter_at(rect.shrink(4.0));
+    clip.set_opacity(fade);
     let short = !tiny && rect.height() < 72.0;
     if short {
         // name left, number right, on one line

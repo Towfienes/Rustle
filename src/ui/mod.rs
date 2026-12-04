@@ -51,6 +51,9 @@ pub struct App {
     cfg: Config,
     status: Option<Status>,
     status_at: Instant,
+    /// What the user just asked for, shown at once until the watcher's status agrees (or 4 s).
+    pending_mode: Option<(Mode, Instant)>,
+    pending_phase: Vec<(String, crate::engine::brain::Phase, Instant)>,
     history: History,
     live: Option<Snapshot>,
     toast: Option<(String, Instant)>,
@@ -69,10 +72,11 @@ pub struct App {
     table_rect: Option<Rect>,
     icons: std::collections::HashMap<String, TextureHandle>,
     // memory
-    mem_order: crate::engine::treemap::StableOrder,
     /// last map layout and where it was drawn; held still while the pointer is on the map
-    mem_layout: Vec<(String, crate::engine::treemap::Rect)>,
-    mem_area: Option<Rect>,
+    mem_layout: crate::engine::treemap::StableLayout,
+    /// layout version last drawn, and when the blocks were last laid out again (egui time)
+    mem_version: u64,
+    mem_relaid_at: f64,
     mem_selected: Option<String>,
     // lists page
     running_names: Vec<String>,
@@ -149,6 +153,8 @@ impl App {
             cfg,
             status: Status::load(),
             status_at: Instant::now(),
+            pending_mode: None,
+            pending_phase: Vec::new(),
             history: History::load(),
             live: None,
             toast: None,
@@ -164,9 +170,9 @@ impl App {
             table_order: Default::default(),
             table_rect: None,
             icons: Default::default(),
-            mem_order: Default::default(),
-            mem_layout: Vec::new(),
-            mem_area: None,
+            mem_layout: Default::default(),
+            mem_version: 0,
+            mem_relaid_at: f64::MIN,
             mem_selected: None,
             running_names: Vec::new(),
             new_entry: Default::default(),
@@ -190,11 +196,35 @@ impl App {
 
     /// Ask the watcher to do something; tell the user if it is not running.
     pub fn send(&mut self, cmd: Command) {
+        use crate::engine::brain::Phase;
         if !command::send(&cmd) {
             self.toast("Rustle's background watcher is not running. Reopen Rustle to start it.");
+            return;
         }
-        // read the result soon
-        self.status_at = Instant::now() - Duration::from_millis(700);
+        // show the answer right away; the watcher's status confirms it a moment later
+        let now = Instant::now();
+        match &cmd {
+            Command::SetMode(m) => self.pending_mode = Some((*m, now)),
+            Command::Rest(l) => self.pending_phase.push((l.clone(), Phase::Resting, now)),
+            Command::Wake(l) => self.pending_phase.push((l.clone(), Phase::Working, now)),
+            Command::Trim(l) => self.pending_phase.push((l.clone(), Phase::Trimmed, now)),
+            _ => {}
+        }
+        self.overlay_pending();
+        self.status_at = now - Duration::from_millis(800);
+    }
+
+    fn has_pending(&self) -> bool {
+        self.pending_mode.is_some() || !self.pending_phase.is_empty()
+    }
+
+    fn overlay_pending(&mut self) {
+        if let Some(st) = self.status.as_mut() {
+            overlay(st, &mut self.pending_mode, &mut self.pending_phase);
+        } else {
+            self.pending_mode = None;
+            self.pending_phase.clear();
+        }
     }
 
     /// Run `job` on a thread; its message lands back here and wakes the UI.
@@ -245,12 +275,14 @@ impl App {
                 }
             }
         }
-        if self.status_at.elapsed() >= Duration::from_millis(1000) {
+        // once a second is enough; right after a click, look every 200 ms until it lands
+        let every = Duration::from_millis(if self.has_pending() { 200 } else { 1000 });
+        if self.status_at.elapsed() >= every {
             self.status_at = Instant::now();
             self.status = Status::load();
+            self.overlay_pending();
         }
-        // a quiet once-per-second refresh is enough; input and new samples repaint at once
-        ctx.request_repaint_after(Duration::from_millis(1000));
+        ctx.request_repaint_after(every);
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
@@ -377,11 +409,43 @@ impl App {
             FontId::new(12.0, egui::FontFamily::Proportional),
             DIM,
         );
-        if resp
+        // one click switches the mode; the chevron on the right opens mode and rest level
+        let more = Rect::from_min_max(pos2(rect.right() - 30.0, rect.top()), rect.max);
+        let more_resp = ui
+            .interact(more, ui.scope_id().with("mode-more"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Mode and rest level");
+        let c = more.center();
+        let chev = if more_resp.hovered() || self.mode_menu {
+            TEXT
+        } else {
+            FAINT
+        };
+        ui.painter().line(
+            vec![
+                c + vec2(-4.0, -2.0),
+                c + vec2(0.0, 2.0),
+                c + vec2(4.0, -2.0),
+            ],
+            Stroke::new(1.5, chev),
+        );
+        if more_resp.clicked() {
+            self.mode_menu = !self.mode_menu;
+        } else if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if game {
+                "Click to leave game mode"
+            } else {
+                "Click for game mode"
+            })
             .clicked()
         {
-            self.mode_menu = !self.mode_menu;
+            self.send(Command::SetMode(if game {
+                Mode::Everyday
+            } else {
+                Mode::Game
+            }));
+            self.mode_menu = false;
         }
         if self.mode_menu {
             self.mode_popup(ui.ctx(), rect, st.as_ref());
@@ -719,5 +783,83 @@ impl App {
                     .inner_margin(Margin::symmetric(16, 10))
                     .show(ui, |ui| ui.label(RichText::new(text.as_str()).color(TEXT)));
             });
+    }
+}
+
+type PendingPhase = (String, crate::engine::brain::Phase, Instant);
+
+/// Lay the user's pending requests over a status. A request is dropped once the watcher
+/// reports the same thing, or after 4 s (then the watcher's word wins).
+fn overlay(st: &mut Status, mode: &mut Option<(Mode, Instant)>, phases: &mut Vec<PendingPhase>) {
+    let fresh = |t: &Instant| t.elapsed() < Duration::from_secs(4);
+    if mode.is_some_and(|(_, t)| !fresh(&t)) {
+        *mode = None;
+    }
+    phases.retain(|(_, _, t)| fresh(t));
+    if let Some((m, _)) = *mode {
+        if st.mode == m {
+            *mode = None;
+        } else {
+            st.mode = m;
+            if m == Mode::Game {
+                st.game_since = crate::engine::status::unix_now();
+            }
+        }
+    }
+    phases.retain(
+        |(label, want, _)| match st.units.iter_mut().find(|u| &u.label == label) {
+            Some(u) if u.phase == Some(*want) => false,
+            Some(u) => {
+                u.phase = Some(*want);
+                true
+            }
+            None => false,
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::brain::Phase;
+    use crate::engine::status::UnitStatus;
+
+    fn status(phase: Phase) -> Status {
+        Status {
+            units: vec![UnitStatus {
+                label: "claude #1".into(),
+                phase: Some(phase),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_click_shows_at_once_and_clears_when_the_watcher_agrees() {
+        let mut mode = Some((Mode::Game, Instant::now()));
+        let mut phases = vec![("claude #1".to_string(), Phase::Resting, Instant::now())];
+        // old status: still Everyday and working, the click must show anyway
+        let mut st = status(Phase::Working);
+        overlay(&mut st, &mut mode, &mut phases);
+        assert_eq!(st.mode, Mode::Game);
+        assert_eq!(st.units[0].phase, Some(Phase::Resting));
+        assert!(mode.is_some() && phases.len() == 1);
+        // the watcher caught up: nothing pending any more
+        let mut st = status(Phase::Resting);
+        st.mode = Mode::Game;
+        overlay(&mut st, &mut mode, &mut phases);
+        assert!(mode.is_none() && phases.is_empty());
+    }
+
+    #[test]
+    fn a_stale_request_gives_way_to_the_watcher() {
+        let old = Instant::now() - Duration::from_secs(5);
+        let mut mode = Some((Mode::Game, old));
+        let mut phases = vec![("claude #1".to_string(), Phase::Resting, old)];
+        let mut st = status(Phase::Working);
+        overlay(&mut st, &mut mode, &mut phases);
+        assert_eq!(st.mode, Mode::Everyday);
+        assert_eq!(st.units[0].phase, Some(Phase::Working));
     }
 }
