@@ -1,5 +1,5 @@
 // Renders the crescent mark into a multi-size .ico and embeds it, with the
-// manifest and version info, into Lullaram.exe.
+// manifest and version info, into Rustle.exe.
 include!("src/art.rs");
 
 fn ico(sizes: &[u32]) -> Vec<u8> {
@@ -45,17 +45,20 @@ fn ico(sizes: &[u32]) -> Vec<u8> {
 
 fn main() {
     println!("cargo:rerun-if-changed=src/art.rs");
-    println!("cargo:rerun-if-changed=assets/Lullaram.manifest");
+    println!("cargo:rerun-if-changed=assets/Rustle.manifest");
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let icon = out.join("lullaram.ico");
+    let icon = out.join("rustle.ico");
     std::fs::write(&icon, ico(&[16, 20, 24, 32, 40, 48, 64, 256])).unwrap();
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon(icon.to_str().unwrap());
-        res.set_manifest_file("assets/Lullaram.manifest");
-        res.set("ProductName", "Lullaram");
-        res.set("FileDescription", "Lullaram - a lullaby for your RAM");
+        res.set_manifest_file("assets/Rustle.manifest");
+        res.set("ProductName", "Rustle");
+        res.set(
+            "FileDescription",
+            "Rustle - idle apps rest, your game gets the RAM",
+        );
         res.set("CompanyName", "Lamng");
         res.set("LegalCopyright", "MIT License, Lamng");
         res.compile().expect("embedding Windows resources");

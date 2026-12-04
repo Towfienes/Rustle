@@ -233,7 +233,7 @@ impl Backup {
             });
         }
         // Imported: rename so it is not imported twice.
-        let _ = std::fs::rename(&legacy, legacy.with_extension("imported-by-lullaram.json"));
+        let _ = std::fs::rename(&legacy, legacy.with_extension("imported-by-rustle.json"));
         self.save();
     }
 
@@ -264,7 +264,7 @@ const NOISY: &[&str] = &[
     "notifier",
     "tray",
 ];
-const KEEP_STARTUP: &[&str] = &["securityhealth", "lullaram"];
+const KEEP_STARTUP: &[&str] = &["securityhealth", "rustle"];
 
 fn looks_noisy(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
@@ -383,7 +383,7 @@ fn scan_tasks(items: &mut Vec<Item>) {
         let name = t["TaskName"].as_str().unwrap_or_default();
         let path = format!("{}{}", t["TaskPath"].as_str().unwrap_or("\\"), name);
         // Only updater-style tasks: other tasks are often things the user set up on purpose.
-        if !looks_noisy(name) || name.to_ascii_lowercase().contains("lullaram") {
+        if !looks_noisy(name) || name.to_ascii_lowercase().contains("rustle") {
             continue;
         }
         let short = name

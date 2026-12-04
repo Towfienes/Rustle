@@ -1,4 +1,4 @@
-//! Process snapshot and the per-process knobs Lullaram turns.
+//! Process snapshot and the per-process knobs Rustle turns.
 use super::ffi::*;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;

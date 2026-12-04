@@ -1,9 +1,9 @@
-//! Lullaram: a gaming mode for Windows that rests idle apps instead of killing your work.
+//! Rustle: a gaming mode for Windows that rests idle apps instead of killing your work.
 //!
 //! One executable, three roles:
-//!   Lullaram.exe            the window (opened on demand)
-//!   Lullaram.exe --watch    gaming mode: tray icon + watcher, a few MB
-//!   Lullaram.exe --restore  end gaming mode from a script or shortcut
+//!   Rustle.exe            the window (opened on demand)
+//!   Rustle.exe --watch    gaming mode: tray icon + watcher, a few MB
+//!   Rustle.exe --restore  end gaming mode from a script or shortcut
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod art;
@@ -83,7 +83,7 @@ fn main() {
     }
 
     // Development: look at the UI without elevating (system changes will fail).
-    let no_elevate = std::env::var_os("LULLARAM_NO_ELEVATE").is_some();
+    let no_elevate = std::env::var_os("RUSTLE_NO_ELEVATE").is_some();
 
     if !system::is_admin() && !no_elevate {
         // Elevated path without UAC: hand the mode to the scheduled task.
@@ -95,9 +95,9 @@ fn main() {
         }
         if !system::relaunch_elevated(mode.arg()) {
             system::message_box(
-                "Lullaram needs administrator rights to manage other apps' memory and priority.\n\
+                "Rustle needs administrator rights to manage other apps' memory and priority.\n\
                  Start it again and choose Yes on the Windows prompt.",
-                "Lullaram",
+                "Rustle",
                 MB_ICONWARNING,
             );
         }

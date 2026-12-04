@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use theme::*;
 
-pub const WINDOW_TITLE: &str = "Lullaram";
+pub const WINDOW_TITLE: &str = "Rustle";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -92,8 +92,8 @@ impl App {
     fn new() -> App {
         let (tx, rx) = channel();
         App {
-            // LULLARAM_PAGE=lists|debloat|settings opens on that page (handy for screenshots).
-            page: match std::env::var("LULLARAM_PAGE").unwrap_or_default().as_str() {
+            // RUSTLE_PAGE=lists|debloat|settings opens on that page (handy for screenshots).
+            page: match std::env::var("RUSTLE_PAGE").unwrap_or_default().as_str() {
                 "lists" => Page::Lists,
                 "debloat" => Page::Debloat,
                 "settings" => Page::Settings,
@@ -184,7 +184,7 @@ impl App {
             if self.gaming_on() && self.starting.take().is_some() {
                 // Gaming mode is up: close the window so it gives its memory back too.
                 self.close_at = Some(Instant::now() + Duration::from_millis(2500));
-                self.toast("Gaming mode is on. Lullaram moves to the tray.");
+                self.toast("Gaming mode is on. Rustle moves to the tray.");
             }
             if self.stopping && !self.gaming_on() && !crate::watcher::is_running() {
                 self.stopping = false;
@@ -212,9 +212,9 @@ impl App {
             ui.add(egui::Image::from_texture(&logo).fit_to_exact_size(vec2(38.0, 38.0)));
             ui.vertical(|ui| {
                 ui.add_space(1.0);
-                ui.label(RichText::new("Lullaram").size(19.0).family(semibold()));
+                ui.label(RichText::new("Rustle").size(19.0).family(semibold()));
                 ui.label(
-                    RichText::new("A lullaby for your RAM")
+                    RichText::new("Idle apps rest quietly")
                         .size(11.5)
                         .color(FAINT),
                 );
@@ -343,7 +343,7 @@ impl App {
             self.toast = None;
             return;
         }
-        egui::Area::new(egui::Id::unique("lullaram-toast"))
+        egui::Area::new(egui::Id::unique("rustle-toast"))
             .anchor(egui::Align2::CENTER_BOTTOM, vec2(116.0, -24.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
