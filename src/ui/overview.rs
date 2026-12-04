@@ -222,7 +222,15 @@ fn row_phase(row: &AppRow, st: Option<&Status>) -> Option<Phase> {
 }
 
 fn status_of(row: &AppRow, st: Option<&Status>) -> (&'static str, Color32) {
-    match (row.kind, row_phase(row, st)) {
+    let phase = row_phase(row, st);
+    let asleep = st.is_some_and(|s| {
+        let mine: Vec<_> = s.units.iter().filter(|u| u.process == row.name).collect();
+        !mine.is_empty() && mine.iter().all(|u| u.asleep)
+    });
+    if asleep && phase != Some(Phase::Working) {
+        return ("Asleep", REST);
+    }
+    match (row.kind, phase) {
         (Kind::Game, _) => ("Game", GAME),
         (_, Some(Phase::Working)) => ("Working", ACCENT),
         (_, Some(Phase::Resting)) => ("Resting", REST),
@@ -402,7 +410,9 @@ fn process_row(
 ) {
     let open = app.expanded.as_deref() == Some(row.name.as_str());
     let resp = ui.interact(rect, ui.scope_id().with(("hit", &row.name)), Sense::click());
-    let hovered = resp.hovered();
+    // The pointer being inside the row, not the row widget being on top: over the Rest/Trim
+    // buttons the row is no longer "hovered", and the buttons would vanish and come back.
+    let hovered = ui.rect_contains_pointer(rect);
     if hovered || open {
         ui.painter()
             .rect(rect, 8.0, SURFACE_HI, Stroke::NONE, StrokeKind::Inside);
@@ -782,4 +792,47 @@ fn side_column(app: &mut App, ui: &mut Ui, st: Option<&Status>) {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{self, Rect, Sense, pos2, vec2};
+
+    /// A row that shows a button while hovered, the way the process table does. Returns, per
+    /// frame, whether the row counted as hovered with the pointer resting on the button.
+    fn hover_frames(by_pointer: bool) -> Vec<bool> {
+        let ctx = egui::Context::default();
+        let row = Rect::from_min_size(pos2(10.0, 10.0), vec2(300.0, 40.0));
+        let button = Rect::from_min_size(pos2(200.0, 18.0), vec2(48.0, 24.0));
+        let mut got = Vec::new();
+        for f in 0..6 {
+            let raw = egui::RawInput {
+                time: Some(f as f64 * 0.016),
+                events: vec![egui::Event::PointerMoved(button.center())],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let resp = ui.interact(row, ui.id().with("row"), Sense::click());
+                let hovered = if by_pointer {
+                    ui.rect_contains_pointer(row)
+                } else {
+                    resp.hovered()
+                };
+                if hovered {
+                    ui.interact(button, ui.id().with("rest"), Sense::click());
+                }
+                got.push(hovered);
+            });
+            out.textures_delta.clear();
+        }
+        got
+    }
+
+    #[test]
+    fn row_actions_stay_put_under_the_pointer() {
+        // the old way: the button covers the row, the row loses hover, the button goes, repeat
+        assert!(hover_frames(false).windows(2).any(|w| w[0] != w[1]));
+        // the fix: the pointer is inside the row, so the buttons stay
+        assert!(hover_frames(true).iter().skip(1).all(|&h| h));
+    }
 }

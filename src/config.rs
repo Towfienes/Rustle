@@ -52,6 +52,17 @@ pub struct WorkerGroup {
     pub idle_secs: u64,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Rest means asleep: the root process is frozen until you type in its terminal.
+    /// Unset means yes for per-process groups (agents), no for whole apps (a frozen browser
+    /// would hang its window).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep: Option<bool>,
+}
+
+impl WorkerGroup {
+    pub fn sleeps(&self) -> bool {
+        self.sleep.unwrap_or(self.per_process)
+    }
 }
 
 fn yes() -> bool {
@@ -163,6 +174,7 @@ impl Default for Config {
                     per_process: true,
                     idle_secs: 180,
                     enabled: true,
+                    sleep: None,
                 },
                 WorkerGroup {
                     name: "Orca".into(),
@@ -170,6 +182,7 @@ impl Default for Config {
                     per_process: false,
                     idle_secs: 180,
                     enabled: true,
+                    sleep: None,
                 },
                 WorkerGroup {
                     name: "Browsers".into(),
@@ -177,6 +190,7 @@ impl Default for Config {
                     per_process: false,
                     idle_secs: 120,
                     enabled: true,
+                    sleep: None,
                 },
                 WorkerGroup {
                     name: "Editors".into(),
@@ -184,6 +198,7 @@ impl Default for Config {
                     per_process: false,
                     idle_secs: 180,
                     enabled: true,
+                    sleep: None,
                 },
             ],
             busy_markers: strings(&[

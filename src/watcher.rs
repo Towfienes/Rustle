@@ -62,7 +62,12 @@ pub fn run() {
     let mut next = Instant::now();
     let mut why = "the stop signal (Rustle --restore)";
     'outer: loop {
-        let wait = next.saturating_duration_since(Instant::now()).as_millis() as u32;
+        let mut wait = next.saturating_duration_since(Instant::now());
+        if session.has_sleepers() {
+            // asleep agents wake the moment their terminal gets input
+            wait = wait.min(Duration::from_millis(500));
+        }
+        let wait = wait.as_millis() as u32;
         let r = unsafe { MsgWaitForMultipleObjects(2, handles.as_ptr(), 0, wait, QS_ALLINPUT) };
         if r == WAIT_OBJECT_0 {
             break;
@@ -105,6 +110,9 @@ pub fn run() {
                     }
                 }
             }
+        }
+        if session.has_sleepers() && session.poll_consoles() {
+            next = Instant::now();
         }
         if Instant::now() >= next {
             next = Instant::now() + tick;

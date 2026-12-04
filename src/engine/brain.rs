@@ -56,6 +56,8 @@ pub struct Sample {
     pub tree_cpu: Option<f64>,
     pub has_busy_marker: bool,
     pub focused: bool,
+    /// Root CPU above which this unit is busy, when it differs from the brain's default.
+    pub busy_cpu: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +141,7 @@ impl Brain {
                 track.recent.push_back((r, t));
             }
             let (root, tree) = track.mean();
-            let cpu_busy = root > busy_cpu || tree > busy_cpu * TREE_FACTOR;
+            let cpu_busy = root > s.busy_cpu.unwrap_or(busy_cpu) || tree > busy_cpu * TREE_FACTOR;
             // focus and builds count at once; CPU by its 30 s average
             let active = s.focused || s.has_busy_marker || cpu_busy;
             if active {
@@ -203,6 +205,9 @@ impl Brain {
             t.phase = phase;
             if phase == Phase::Working {
                 t.last_active = now;
+            } else {
+                // the user's call: busy samples from before the click must not undo it
+                t.recent.clear();
             }
         }
     }
@@ -240,6 +245,7 @@ mod tests {
             tree_cpu: Some(ms),
             has_busy_marker: false,
             focused: false,
+            busy_cpu: None,
         }
     }
 
@@ -459,5 +465,48 @@ mod tests {
         b.tick(0, &[quiet(1)], 8.0);
         b.tick(5, &[], 8.0);
         assert!(b.tracks.is_empty());
+    }
+    /// The user pressed Rest on something that was busy a moment ago: the 30 s average still
+    /// holds the busy samples, but it must not wake straight back up.
+    #[test]
+    fn a_manual_rest_sticks_while_the_unit_stays_quiet() {
+        let mut b = Brain::new(BUSY, 3.0);
+        run(&mut b, 0, 60, |_| vec![working(1)], 8.0);
+        b.force(key(1), Phase::Resting, 60);
+        let acts = run(&mut b, 65, 120, |_| vec![quiet(1)], 8.0);
+        assert!(
+            !acts.iter().any(|(_, a)| *a == Action::Wake(key(1))),
+            "woke right after a manual rest: {acts:?}"
+        );
+        assert_eq!(b.phase(&key(1)), Phase::Resting);
+        // real work after the rest still wakes it
+        let acts = run(&mut b, 125, 160, |_| vec![working(1)], 8.0);
+        assert!(acts.iter().any(|(_, a)| *a == Action::Wake(key(1))));
+    }
+
+    /// An idle agent's terminal UI hums at 3-9 ms/s; working, it runs at ~40. With the agent
+    /// limit (20) the hum rests, while real work still counts as busy.
+    #[test]
+    fn an_idle_agents_hum_rests_under_the_agent_limit() {
+        let mut b = Brain::new(BUSY, 3.0);
+        let hum = |_| {
+            vec![Sample {
+                busy_cpu: Some(20.0),
+                ..cpu(1, 12.0)
+            }]
+        };
+        let acts = run(&mut b, 0, 300, hum, 8.0);
+        assert!(
+            acts.iter().any(|(_, a)| *a == Action::Rest(key(1))),
+            "{acts:?}"
+        );
+        let work = |_| {
+            vec![Sample {
+                busy_cpu: Some(20.0),
+                ..cpu(1, 40.0)
+            }]
+        };
+        let acts = run(&mut b, 305, 400, work, 8.0);
+        assert!(acts.iter().any(|(_, a)| *a == Action::Wake(key(1))));
     }
 }

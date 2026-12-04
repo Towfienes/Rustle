@@ -108,6 +108,66 @@ pub fn build_units(procs: &[ProcInfo], cfg: &Config) -> Vec<Unit> {
     units
 }
 
+/// 100 ns FILETIME ticks in one second.
+const SECOND: u64 = 10_000_000;
+
+fn is_console_host(name: &str) -> bool {
+    name == "openconsole" || name == "conhost"
+}
+
+/// The console an agent reads its keyboard from, so typing in its terminal can wake it.
+///
+/// A terminal app (Orca, Windows Terminal) makes a pseudo console and then the shell, both as
+/// its own children, a few ms apart. The shell's console is the console host created just
+/// before the shell and after the previous shell of the same terminal (tabs restored at once
+/// still pair up). A classic console window's host is instead a child of the shell.
+/// `created` gives a process's creation time; `None` when it cannot be read.
+pub fn console_of(
+    procs: &[ProcInfo],
+    created: &dyn Fn(u32) -> Option<u64>,
+    root: u32,
+) -> Option<u32> {
+    let by_pid: HashMap<u32, &ProcInfo> = procs.iter().map(|p| (p.pid, p)).collect();
+    let mut shell = *by_pid.get(&root)?;
+    // walk up a few levels: claude <- pwsh <- Orca, or claude <- cmd <- pwsh <- Orca
+    for level in 0..4 {
+        let host = *by_pid.get(&shell.ppid)?;
+        let born = created(shell.pid)?;
+        // classic console window: the host is the shell's own child (never the agent's own
+        // children: those are consoles it made for its tools)
+        if let Some(c) = procs.iter().find(|p| {
+            level > 0
+                && p.ppid == shell.pid
+                && is_console_host(&p.name)
+                && created(p.pid).is_some_and(|t| t >= born && t - born < SECOND)
+        }) {
+            return Some(c.pid);
+        }
+        // terminal app: the pseudo console made just before this shell
+        let siblings: Vec<(u32, u64, bool)> = procs
+            .iter()
+            .filter(|p| p.ppid == host.pid && p.pid != shell.pid)
+            .filter_map(|p| Some((p.pid, created(p.pid)?, is_console_host(&p.name))))
+            .collect();
+        let prev_shell = siblings
+            .iter()
+            .filter(|(_, t, console)| !console && *t < born)
+            .map(|(_, t, _)| *t)
+            .max();
+        if let Some((pid, _, _)) = siblings
+            .iter()
+            .filter(|(_, t, console)| {
+                *console && *t <= born && prev_shell.is_none_or(|p| *t > p) && born - *t < SECOND
+            })
+            .max_by_key(|(_, t, _)| *t)
+        {
+            return Some(*pid);
+        }
+        shell = host;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +226,65 @@ mod tests {
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].roots.len(), 2);
         assert_eq!(units[0].pids.len(), 3);
+    }
+    fn proc(pid: u32, ppid: u32, name: &str) -> ProcInfo {
+        ProcInfo {
+            pid,
+            ppid,
+            name: name.into(),
+        }
+    }
+
+    /// Orca restoring three tabs at once: console, shell, console, shell, console, shell.
+    #[test]
+    fn finds_each_agents_own_console_in_a_terminal_app() {
+        let ms = 10_000u64;
+        let procs = vec![
+            proc(1, 0, "orca"),
+            proc(10, 1, "openconsole"),
+            proc(11, 1, "pwsh"),
+            proc(20, 1, "openconsole"),
+            proc(21, 1, "pwsh"),
+            proc(30, 1, "openconsole"),
+            proc(31, 1, "pwsh"),
+            proc(111, 11, "claude"),
+            proc(211, 21, "cmd"),
+            proc(212, 211, "claude"),
+            proc(311, 31, "opencode"),
+            // a console the agent made for its own tool: not its terminal
+            proc(112, 111, "conhost"),
+        ];
+        let born = |pid: u32| {
+            Some(match pid {
+                10 => 0,
+                11 => 30 * ms,
+                20 => 40 * ms,
+                21 => 70 * ms,
+                30 => 80 * ms,
+                31 => 110 * ms,
+                _ => 5000 * ms,
+            })
+        };
+        assert_eq!(console_of(&procs, &born, 111), Some(10));
+        assert_eq!(console_of(&procs, &born, 212), Some(20));
+        assert_eq!(console_of(&procs, &born, 311), Some(30));
+    }
+
+    #[test]
+    fn finds_a_classic_console_window() {
+        let procs = vec![
+            proc(1, 0, "explorer"),
+            proc(2, 1, "cmd"),
+            proc(3, 2, "conhost"),
+            proc(4, 2, "codex"),
+        ];
+        let born = |pid: u32| Some(if pid == 3 { 100_000 } else { 0 });
+        assert_eq!(console_of(&procs, &born, 4), Some(3));
+    }
+
+    #[test]
+    fn no_console_means_no_answer() {
+        let procs = vec![proc(1, 0, "services"), proc(2, 1, "codex")];
+        assert_eq!(console_of(&procs, &|_| Some(0), 2), None);
     }
 }

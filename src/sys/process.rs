@@ -194,6 +194,16 @@ pub fn trim(pid: u32) -> bool {
         .is_some_and(|h| unsafe { K32EmptyWorkingSet(h.0) } != 0)
 }
 
+/// Freeze every thread of a process (an idle agent asleep). Each call must be paired with
+/// one `resume`: Windows counts them.
+pub fn suspend(pid: u32) -> bool {
+    open(pid, PROCESS_SUSPEND_RESUME).is_some_and(|h| unsafe { NtSuspendProcess(h.0) } >= 0)
+}
+
+pub fn resume(pid: u32) -> bool {
+    open(pid, PROCESS_SUSPEND_RESUME).is_some_and(|h| unsafe { NtResumeProcess(h.0) } >= 0)
+}
+
 pub fn kill(pid: u32) -> bool {
     open(pid, PROCESS_TERMINATE).is_some_and(|h| unsafe { TerminateProcess(h.0, 1) } != 0)
 }
