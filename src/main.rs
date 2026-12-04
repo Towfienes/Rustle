@@ -87,7 +87,7 @@ fn main() {
 
     if !system::is_admin() && !no_elevate {
         // Elevated path without UAC: hand the mode to the scheduled task.
-        if Config::load().skip_uac && system::task_exists() {
+        if Config::load().skip_uac && system::task_matches_exe() {
             let _ = std::fs::write(launch_file(), mode.arg());
             if system::run_task() {
                 return;
@@ -107,9 +107,9 @@ fn main() {
     if system::is_admin()
         && mode != Mode::Restore
         && Config::load().skip_uac
-        && !system::task_exists()
+        && !system::task_matches_exe()
     {
-        // First elevated run: register the task so later launches skip UAC.
+        // First elevated run, or the exe moved: (re)register the task so later launches skip UAC.
         std::thread::spawn(system::install_task);
     }
 

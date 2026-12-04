@@ -128,7 +128,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
             app.task_installed = None;
         }
-        let installed = *app.task_installed.get_or_insert_with(system::task_exists);
+        let installed = *app
+            .task_installed
+            .get_or_insert_with(system::task_matches_exe);
         ui.label(dim(if installed {
             "Task is installed."
         } else {
