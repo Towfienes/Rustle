@@ -48,7 +48,9 @@ again, everything returns to normal.
   each browser and each editor is watched on its own, together with its child processes. A build or
   test running underneath (cargo, npm, vitest, msbuild...) keeps it busy.
 - **Sleeping browser tabs.** One switch turns on Chrome's Memory Saver, Edge's sleeping tabs and
-  Brave's, through the browsers' own policy settings. No extension. Off removes it again.
+  Brave's, through the browsers' own policy settings. No extension. Call and music sites
+  (Meet, Teams, YouTube Music, Spotify, Discord) never sleep, and the list is yours to edit.
+  Off removes it again.
 - **A Task Manager that doesn't lag.** Overview shows live CPU, memory and GPU with history, and every
   process grouped by app, with rest, wake, trim and end task one click away.
 - **See where RAM goes.** Memory shows tiles sized by RAM and coloured by what Rustle is doing with
@@ -57,13 +59,23 @@ again, everything returns to normal.
   trim, not a sum of guesses. History is kept for 90 days.
 - **Idle language servers go home.** Resting agent sessions can close their tsserver and other language
   servers, which often hold 300 MB or more each. They restart by themselves the next time they are needed.
-- **Debloat tab.** Scans *your* PC for startup entries, updater tasks, auto-start services, Game Bar
-  background recording and Windows suggestions. Every switch can be flipped back, and every change is
-  recorded with its previous value.
+- **A map of your disk.** Disk scans a drive in seconds and shows it as solid blocks sized by space.
+  Point at a block and it opens into its folders; click to go inside. Free space wraps the map as
+  an L, so you see at a glance how much room is left.
+- **Clean, carefully.** Temporary files, caches and leftovers Windows rebuilds go in one click. Your own
+  files (old downloads, `node_modules` and `target` folders of idle projects) are only listed, never
+  pre-ticked; "Delete forever" has to be held. Windows, Program Files and AppData of installed apps
+  are blocked outright, and every deletion is logged. "Apps you rarely open" lists installed apps by
+  last use, and Uninstall only ever starts the app's own uninstaller.
+- **Startup as a timeline.** Every app that starts with Windows is a block; drag it down to the sleep
+  shelf to stop it starting, drag it back to undo. Nothing is uninstalled.
+- **Debloat, the safe way.** Recommended, Gaming and Minimal presets (built on Chris Titus Tech's
+  WinUtil lists) or your own switches; nothing changes until Apply, which makes a restore point
+  first. Every switch is undoable, and junk Store apps can be removed (they come back from the
+  Store). Defender, BitLocker and Windows Update are never turned off.
 - **Restores everything.** Every system change is saved before it is made, so quitting Rustle, a crash
   or a reboot can always be undone.
 
-Coming next: a block map of your disk (v0.3), and Clean, Startup and a deeper Debloat (v0.4).
 
 ## Install
 
@@ -186,4 +198,5 @@ exclusions, so scans do not slow down game loading. Protection stays on.
 ## License
 
 [MIT](LICENSE). Inter is © The Inter Project Authors, under the SIL Open Font License
-(`assets/fonts/Inter-LICENSE.txt`). Made by **Lamng**.
+(`assets/fonts/Inter-LICENSE.txt`). The Debloat presets follow the tweak lists of
+[WinUtil](https://github.com/ChrisTitusTech/winutil) by Chris Titus Tech (MIT). Made by **Lamng**.
