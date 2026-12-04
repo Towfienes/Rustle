@@ -1,5 +1,6 @@
 //! Files the watcher shares with the window: a live status and a crash-safe session record.
-use super::brain::Phase;
+use super::brain::{Phase, RestLevel};
+use super::games::{GameSource, Mode};
 use crate::config::data_dir;
 use crate::sys::memory::MemInfo;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,9 @@ pub struct UnitStatus {
     pub ram_mb: f64,
     pub cpu: f64,
     pub procs: usize,
+    /// Root process name, for "never rest".
+    #[serde(default)]
+    pub process: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -36,6 +40,7 @@ pub struct GameStatus {
     pub name: String,
     pub pid: u32,
     pub ram_mb: f64,
+    pub source: Option<GameSource>,
 }
 
 /// Written by the watcher every tick, read by the window.
@@ -51,6 +56,24 @@ pub struct Status {
     pub units: Vec<UnitStatus>,
     pub games: Vec<GameStatus>,
     pub log: Vec<String>,
+    #[serde(default)]
+    pub mode: Mode,
+    #[serde(default)]
+    pub level: RestLevel,
+    /// When game mode started (unix seconds), 0 in Everyday.
+    #[serde(default)]
+    pub game_since: u64,
+    #[serde(default)]
+    pub freed_today_mb: f64,
+    #[serde(default)]
+    pub freed_week_mb: f64,
+    #[serde(default)]
+    pub tab_sleep: bool,
+    /// System CPU and RAM use, one point a minute for the last 24 h, oldest first (0-100).
+    #[serde(default)]
+    pub cpu_hist: Vec<u8>,
+    #[serde(default)]
+    pub ram_hist: Vec<u8>,
 }
 
 impl Status {

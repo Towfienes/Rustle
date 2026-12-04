@@ -1,4 +1,5 @@
 //! User settings, stored as TOML in %APPDATA%\Rustle\config.toml.
+use crate::engine::brain::RestLevel;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -62,6 +63,8 @@ fn yes() -> bool {
 pub struct Config {
     /// Games get High priority and are never trimmed or closed.
     pub games: Vec<String>,
+    /// Never treated as a game, even from a launcher folder or fullscreen.
+    pub not_games: Vec<String>,
     /// Never closed, never lowered, never trimmed.
     pub never_touch: Vec<String>,
     /// Closed when gaming mode starts; reopened on restore if they had a window.
@@ -85,10 +88,20 @@ pub struct Config {
     pub close_idle_language_servers: bool,
     /// Trim background apps that are neither workers, games nor protected when gaming starts.
     pub trim_background_on_start: bool,
-    /// Ask to restore after every game has been closed this long.
+    /// Game mode ends after every game has been gone this long.
     pub game_gone_prompt_secs: u64,
+    /// Turn game mode on by itself when a game starts.
+    pub game_mode_auto: bool,
+    pub everyday_level: RestLevel,
+    pub game_level: RestLevel,
+    /// Balanced trims an app once it has been idle this long.
+    pub trim_after_secs: u64,
+    /// Let browsers put unused tabs to sleep (their own Memory Saver / Sleeping Tabs).
+    pub tab_sleep: bool,
     /// Create the elevated scheduled task so launches skip UAC.
     pub skip_uac: bool,
+    /// Start the watcher at sign-in.
+    pub start_with_windows: bool,
 }
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -106,6 +119,7 @@ impl Default for Config {
                 "MuMuVMMHeadless",
                 "MuMuVMMSVC",
             ]),
+            not_games: Vec::new(),
             never_touch: strings(&[
                 "Discord",
                 "UniKeyNT",
@@ -185,7 +199,13 @@ impl Default for Config {
             close_idle_language_servers: true,
             trim_background_on_start: true,
             game_gone_prompt_secs: 120,
+            game_mode_auto: true,
+            everyday_level: RestLevel::Balanced,
+            game_level: RestLevel::Deep,
+            trim_after_secs: 600,
+            tab_sleep: false,
             skip_uac: true,
+            start_with_windows: true,
         }
     }
 }

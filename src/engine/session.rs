@@ -1,11 +1,14 @@
 //! A gaming session: start, tick, restore. This is where the brain's decisions
 //! meet the OS.
 use super::brain::{Action, Brain, Phase, Sample};
+use super::command::Command;
+use super::games::{self, Change, FullscreenWatch, Mode, ModeCtl};
+use super::history::{GameSession, History};
 use super::status::{GameStatus, SessionFile, Status, Touched, UnitStatus, unix_now};
 use super::units::{Unit, UnitKey, build_units};
 use crate::config::{Config, any_matches};
 use crate::sys::ffi::{BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
-use crate::sys::{memory, process, system};
+use crate::sys::{browsers, memory, process, system};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
@@ -28,6 +31,19 @@ struct CpuMark {
     created: u64,
 }
 
+/// A game mode run in progress.
+struct GameRun {
+    name: String,
+    started: u64,
+    freed_mb: f64,
+}
+
+/// What the tray should tell the user after a tick.
+pub enum Notice {
+    GameOn(String),
+    GameOff(String),
+}
+
 pub struct Session {
     pub cfg: Config,
     brain: Brain,
@@ -37,9 +53,23 @@ pub struct Session {
     prev_at: Instant,
     units: HashMap<UnitKey, Unit>,
     boosted_games: HashSet<u32>,
-    last_game_seen: Option<u64>,
-    game_prompted: bool,
+    ctl: ModeCtl,
+    fullscreen: FullscreenWatch,
+    game: Option<GameRun>,
+    game_seen: bool,
+    last_game_name: String,
+    /// Pids that have been the app in front; only these can start game mode by themselves.
+    seen_front: HashSet<u32>,
+    paths: HashMap<u32, Option<String>>,
+    history: History,
+    /// Free RAM (GB) just before a trim or purge; the next tick measures what it gave back.
+    freed_baseline: Option<f64>,
     log: VecDeque<String>,
+    /// Per-minute CPU/RAM history and the running minute's samples.
+    cpu_hist: VecDeque<u8>,
+    ram_hist: VecDeque<u8>,
+    minute: (f64, f64, u32),
+    sys_cpu_prev: (u64, u64),
     free_at_start_gb: f64,
     freed_at_start_gb: f64,
     self_pid: u32,
@@ -52,50 +82,16 @@ fn cycles_to_ms(cycles: u64, mhz: f64) -> f64 {
     cycles as f64 / (mhz * 1000.0)
 }
 
-/// Measure CPU (ms per second) over `window` for the given pids.
-fn cpu_over(pids: &[u32], window: std::time::Duration) -> HashMap<u32, f64> {
-    let mhz = system::cpu_mhz();
-    let before: HashMap<u32, u64> = pids
-        .iter()
-        .filter_map(|&p| process::cpu_cycles(p).map(|(c, _)| (p, c)))
-        .collect();
-    std::thread::sleep(window);
-    let secs = window.as_secs_f64();
-    before
-        .into_iter()
-        .filter_map(|(p, c0)| {
-            process::cpu_cycles(p)
-                .map(|(c1, _)| (p, cycles_to_ms(c1.saturating_sub(c0), mhz) / secs))
-        })
-        .collect()
-}
-
-/// Units doing work right now, for the "agents still running" warning.
-/// A 3 s sample: long enough to smooth over an idle session's occasional redraw.
-pub fn busy_units_now(cfg: &Config) -> Vec<String> {
-    let procs = process::snapshot();
-    let units = build_units(&procs, cfg);
-    let all: Vec<u32> = units.iter().flat_map(|u| u.pids.iter().copied()).collect();
-    let cpu = cpu_over(&all, std::time::Duration::from_secs(3));
-    let busy_cpu = cfg.busy_cpu_ms_per_sec;
-    units
-        .into_iter()
-        .filter(|u| {
-            let root: f64 = u.roots.iter().filter_map(|p| cpu.get(p)).sum();
-            let tree: f64 = u.pids.iter().filter_map(|p| cpu.get(p)).sum();
-            root > busy_cpu || tree > busy_cpu * super::brain::TREE_FACTOR
-        })
-        .map(|u| u.label)
-        .collect()
-}
-
 impl Session {
-    /// Turn gaming mode on.
+    /// Start watching in Everyday mode.
     pub fn start(cfg: Config) -> Session {
         memory::enable_boost_privileges();
+        let mut brain = Brain::new(cfg.busy_cpu_ms_per_sec, cfg.free_ram_floor_gb);
+        brain.level = cfg.everyday_level;
+        brain.trim_after = cfg.trim_after_secs;
         let mut s = Session {
-            brain: Brain::new(cfg.busy_cpu_ms_per_sec, cfg.free_ram_floor_gb),
-            // A leftover file means the last session never restored: keep its originals.
+            brain,
+            // A leftover file means the last run never restored: keep its originals.
             file: SessionFile::load().unwrap_or_else(|| SessionFile {
                 started_at: unix_now(),
                 ..Default::default()
@@ -105,18 +101,57 @@ impl Session {
             prev_at: Instant::now(),
             units: HashMap::new(),
             boosted_games: HashSet::new(),
-            last_game_seen: None,
-            game_prompted: false,
+            ctl: ModeCtl::new(cfg.game_gone_prompt_secs, cfg.game_mode_auto),
+            fullscreen: FullscreenWatch::default(),
+            game: None,
+            game_seen: false,
+            last_game_name: String::new(),
+            seen_front: HashSet::new(),
+            paths: HashMap::new(),
+            history: History::load(),
+            freed_baseline: None,
             log: VecDeque::new(),
+            cpu_hist: VecDeque::new(),
+            ram_hist: VecDeque::new(),
+            minute: (0.0, 0.0, 0),
+            sys_cpu_prev: system::cpu_times_total(),
             free_at_start_gb: memory::info().free_gb,
             freed_at_start_gb: 0.0,
             self_pid: std::process::id(),
             mhz: system::cpu_mhz(),
             cfg,
         };
+        // game-mode leftovers from a crash: put them back before starting fresh
+        if !s.file.stopped_services.is_empty() || s.file.prev_power_plan.is_some() {
+            restore_rest(&s.file);
+            s.file.stopped_services.clear();
+            s.file.prev_power_plan = None;
+            s.file.relaunch.clear();
+        }
+        if s.cfg.tab_sleep && !browsers::is_on() {
+            browsers::enable();
+        }
         s.note(format!(
-            "Gaming mode on. Free RAM {:.1} GB.",
+            "Watching. {} level, free RAM {:.1} GB.",
+            s.brain.level.label(),
             s.free_at_start_gb
+        ));
+        s.file.save();
+        s
+    }
+
+    /// Game mode on: close background apps, pause services, power plan, trim the rest.
+    fn enter_game(&mut self, name: &str) {
+        self.free_at_start_gb = memory::info().free_gb;
+        self.game = Some(GameRun {
+            name: name.to_string(),
+            started: unix_now(),
+            freed_mb: 0.0,
+        });
+        self.brain.level = self.cfg.game_level;
+        self.note(format!(
+            "Game mode on for {name}. Free RAM {:.1} GB.",
+            self.free_at_start_gb
         ));
 
         // 1. Close background apps, remembering the windowed ones to reopen later.
@@ -124,18 +159,18 @@ impl Session {
         let windowed = process::pids_with_windows();
         let mut closed: HashMap<String, (usize, f64)> = HashMap::new();
         for p in &procs {
-            if p.pid == s.self_pid
-                || !any_matches(&s.cfg.close_apps, &p.name)
-                || s.protected(&p.name)
+            if p.pid == self.self_pid
+                || !any_matches(&self.cfg.close_apps, &p.name)
+                || self.protected(&p.name)
             {
                 continue;
             }
             let ram = process::working_set(p.pid) as f64 / MB;
             if windowed.contains(&p.pid)
                 && let Some(path) = process::image_path(p.pid)
-                && !s.file.relaunch.contains(&path)
+                && !self.file.relaunch.contains(&path)
             {
-                s.file.relaunch.push(path);
+                self.file.relaunch.push(path);
             }
             if process::kill(p.pid) {
                 let e = closed.entry(p.name.clone()).or_default();
@@ -144,14 +179,13 @@ impl Session {
             }
         }
         for (name, (n, ram)) in closed {
-            s.note(format!("Closed {name} x{n} ({ram:.0} MB)"));
+            self.note(format!("Closed {name} x{n} ({ram:.0} MB)"));
         }
 
         // 2. Pause services, all at once (each stop can take seconds).
+        let services = self.cfg.services.clone();
         let stopped: Vec<(String, bool)> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = s
-                .cfg
-                .services
+            let jobs: Vec<_> = services
                 .iter()
                 .map(|name| {
                     scope.spawn(move || {
@@ -164,43 +198,49 @@ impl Session {
         });
         for (name, ok) in stopped {
             if ok {
-                if !s.file.stopped_services.contains(&name) {
-                    s.file.stopped_services.push(name.clone());
+                if !self.file.stopped_services.contains(&name) {
+                    self.file.stopped_services.push(name.clone());
                 }
-                s.note(format!("Paused service {name}"));
+                self.note(format!("Paused service {name}"));
             }
         }
 
         // 3. Power plan.
-        if s.cfg.switch_power_plan {
-            if s.file.prev_power_plan.is_none() {
-                s.file.prev_power_plan = system::active_power_plan();
+        if self.cfg.switch_power_plan {
+            if self.file.prev_power_plan.is_none() {
+                self.file.prev_power_plan = system::active_power_plan();
             }
             if system::set_power_plan(system::HIGH_PERFORMANCE) {
-                s.note("Power plan: High performance".into());
+                self.note("Power plan: High performance".into());
             }
         }
-        if s.cfg.block_sleep {
+        if self.cfg.block_sleep {
             system::block_sleep(true);
         }
+        self.file.save();
 
         // 4. Trim plain background processes (never workers, games, protected or the app in front).
-        if s.cfg.trim_background_on_start {
-            let units = build_units(&procs, &s.cfg);
+        if self.cfg.trim_background_on_start {
+            let units = build_units(&procs, &self.cfg);
             let in_units: HashSet<u32> = units
                 .iter()
                 .flat_map(|u| u.roots.iter().chain(u.pids.iter()).copied())
                 .collect();
-            let worker_names = |n: &str| s.cfg.workers.iter().any(|g| any_matches(&g.processes, n));
             let fg = process::foreground_pid();
             let mut n = 0;
             for p in &procs {
+                let worker = self
+                    .cfg
+                    .workers
+                    .iter()
+                    .any(|g| any_matches(&g.processes, &p.name));
                 if p.pid <= 4
-                    || p.pid == s.self_pid
+                    || p.pid == self.self_pid
                     || Some(p.pid) == fg
                     || in_units.contains(&p.pid)
-                    || worker_names(&p.name)
-                    || s.protected(&p.name)
+                    || worker
+                    || self.protected(&p.name)
+                    || self.boosted_games.contains(&p.pid)
                 {
                     continue;
                 }
@@ -209,19 +249,193 @@ impl Session {
                 }
             }
             memory::purge_standby();
-            s.note(format!(
+            self.note(format!(
                 "Trimmed {n} background processes and cleared the standby cache"
             ));
         }
 
         let after = memory::info().free_gb;
-        s.freed_at_start_gb = (after - s.free_at_start_gb).max(0.0);
-        s.note(format!(
+        self.freed_at_start_gb = (after - self.free_at_start_gb).max(0.0);
+        let mb = self.freed_at_start_gb * 1024.0;
+        self.history.add_freed(&system::local_date(), mb);
+        if let Some(g) = &mut self.game {
+            g.freed_mb += mb;
+        }
+        self.note(format!(
             "Free RAM now {after:.1} GB (+{:.1} GB)",
-            s.freed_at_start_gb
+            self.freed_at_start_gb
         ));
-        s.file.save();
-        s
+    }
+
+    /// Game mode off: services, power plan and closed apps come back; resting apps keep resting.
+    fn leave_game(&mut self) -> String {
+        let boosted: Vec<u32> = self.boosted_games.drain().collect();
+        for pid in boosted {
+            self.restore_pid(pid);
+        }
+        restore_rest(&self.file);
+        self.file.stopped_services.clear();
+        self.file.prev_power_plan = None;
+        self.file.relaunch.clear();
+        self.file.save();
+        if self.cfg.block_sleep {
+            system::block_sleep(false);
+        }
+        self.brain.level = self.cfg.everyday_level;
+        let summary = match self.game.take() {
+            Some(g) => {
+                let ended = unix_now();
+                let mins = ended.saturating_sub(g.started) / 60;
+                let text = format!(
+                    "{} for {mins} min. Rustle handed back {:.1} GB.",
+                    g.name,
+                    g.freed_mb / 1024.0
+                );
+                self.history.add_session(
+                    &system::local_date(),
+                    GameSession {
+                        game: g.name,
+                        started: g.started,
+                        ended,
+                        freed_mb: g.freed_mb,
+                    },
+                );
+                self.history.save();
+                text
+            }
+            None => "Everything is back the way it was.".into(),
+        };
+        self.note(format!("Game mode off. {summary}"));
+        summary
+    }
+
+    fn apply_change(&mut self, change: Option<Change>, game_name: &str) -> Option<Notice> {
+        match change? {
+            Change::EnterGame => {
+                let name = if game_name.is_empty() {
+                    "your game"
+                } else {
+                    game_name
+                };
+                self.enter_game(name);
+                Some(Notice::GameOn(name.to_string()))
+            }
+            Change::LeaveGame => Some(Notice::GameOff(self.leave_game())),
+        }
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.ctl.mode
+    }
+
+    /// Run a request from the window or the tray.
+    pub fn handle(&mut self, cmd: Command) -> Option<Notice> {
+        let now = self.now();
+        let find = |s: &Session, label: &str| {
+            s.units
+                .iter()
+                .find(|(_, u)| u.label == label)
+                .map(|(k, _)| *k)
+        };
+        match cmd {
+            Command::SetMode(m) => {
+                let change = self.ctl.user_set(m, self.game_seen);
+                let name = self.current_game_name();
+                return self.apply_change(change, &name);
+            }
+            Command::SetLevel(l) => {
+                match self.ctl.mode {
+                    Mode::Everyday => self.cfg.everyday_level = l,
+                    Mode::Game => self.cfg.game_level = l,
+                }
+                self.brain.level = l;
+                let _ = self.cfg.save();
+                self.note(format!("Rest level: {}", l.label()));
+            }
+            Command::Rest(label) => {
+                if let Some(k) = find(self, &label) {
+                    self.brain.force(k, Phase::Resting, now);
+                    let names: HashMap<u32, String> = process::snapshot()
+                        .into_iter()
+                        .map(|p| (p.pid, p.name))
+                        .collect();
+                    let names: HashMap<u32, &str> =
+                        names.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                    self.rest(k, &names);
+                }
+            }
+            Command::Wake(label) => {
+                if let Some(k) = find(self, &label) {
+                    self.brain.force(k, Phase::Working, now);
+                    self.wake(k);
+                }
+            }
+            Command::Trim(label) => {
+                if let Some(k) = find(self, &label) {
+                    self.brain.force(k, Phase::Trimmed, now);
+                    self.freed_baseline.get_or_insert(memory::info().free_gb);
+                    self.trim(k);
+                }
+            }
+            Command::TrimIdleNow => {
+                let idle: Vec<UnitKey> = self
+                    .units
+                    .keys()
+                    .copied()
+                    .filter(|k| self.brain.phase(k) == Phase::Resting)
+                    .collect();
+                self.freed_baseline.get_or_insert(memory::info().free_gb);
+                for k in idle {
+                    self.brain.force(k, Phase::Trimmed, now);
+                    self.trim(k);
+                }
+            }
+            Command::NeverRest(name) => {
+                if !any_matches(&self.cfg.never_touch, &name) {
+                    self.cfg.never_touch.push(name.clone());
+                    let _ = self.cfg.save();
+                }
+                let keys: Vec<UnitKey> = self.units.keys().copied().collect();
+                for k in keys {
+                    let hit = self.units[&k].label.to_ascii_lowercase().starts_with(&name);
+                    if hit {
+                        self.wake(k);
+                    }
+                }
+                self.note(format!("{name} will never rest"));
+            }
+            Command::TabSleep(on) => {
+                self.cfg.tab_sleep = on;
+                let _ = self.cfg.save();
+                if on {
+                    let b = browsers::enable();
+                    self.note(format!("Tab sleep on for {}", b.join(", ")));
+                } else {
+                    browsers::disable();
+                    self.note("Tab sleep off; browsers are back to their own settings".into());
+                }
+            }
+            Command::Reload => {
+                let keep = (self.cfg.everyday_level, self.cfg.game_level);
+                self.cfg = Config::load();
+                let _ = keep;
+                self.brain.busy_cpu = self.cfg.busy_cpu_ms_per_sec;
+                self.brain.floor_gb = self.cfg.free_ram_floor_gb;
+                self.brain.trim_after = self.cfg.trim_after_secs;
+                self.brain.level = match self.ctl.mode {
+                    Mode::Everyday => self.cfg.everyday_level,
+                    Mode::Game => self.cfg.game_level,
+                };
+                self.ctl.grace = self.cfg.game_gone_prompt_secs;
+                self.ctl.auto = self.cfg.game_mode_auto;
+            }
+        }
+        self.file.save();
+        None
+    }
+
+    fn current_game_name(&self) -> String {
+        self.last_game_name.clone()
     }
 
     fn protected(&self, name: &str) -> bool {
@@ -242,8 +456,8 @@ impl Session {
         self.t0.elapsed().as_secs()
     }
 
-    /// One watcher tick. Returns true when every game has been gone long enough to ask about restoring.
-    pub fn tick(&mut self) -> bool {
+    /// One watcher tick. Returns a notice when game mode turned on or off.
+    pub fn tick(&mut self) -> Option<Notice> {
         let now = self.now();
         let procs = process::snapshot();
         let names: HashMap<u32, &str> = procs.iter().map(|p| (p.pid, p.name.as_str())).collect();
@@ -294,37 +508,71 @@ impl Session {
             .collect();
 
         let mem = memory::info();
+        self.sample_history(&mem);
         let actions = self.brain.tick(now, &samples, mem.free_gb);
         self.units = units.into_iter().map(|u| (u.key, u)).collect();
         let mut changed = false;
         for a in actions {
             changed = true;
             match a {
-                Action::Rest(k) => self.rest(k, &names),
+                Action::Rest(k) => {
+                    self.history.add_rest(&system::local_date());
+                    self.rest(k, &names)
+                }
                 Action::Wake(k) => self.wake(k),
-                Action::Trim(k) => self.trim(k),
+                Action::Trim(k) => {
+                    self.history.add_trim(&system::local_date());
+                    self.freed_baseline.get_or_insert(mem.free_gb);
+                    self.trim(k)
+                }
                 Action::PurgeStandby => {
+                    self.freed_baseline.get_or_insert(mem.free_gb);
                     if memory::purge_standby() {
                         let free = memory::info().free_gb;
-                        self.note(format!(
-                            "RAM under {:.1} GB: cleared standby cache ({free:.1} GB free)",
-                            self.cfg.free_ram_floor_gb
-                        ));
+                        self.note(format!("Cleared standby cache ({free:.1} GB free)"));
                     }
                 }
             }
         }
 
-        // Games: High priority once per process.
+        // Measure what the last trim or purge actually gave back (system free RAM, not a sum).
+        if let Some(before) = self.freed_baseline.take() {
+            let mb = ((mem.free_gb - before) * 1024.0).max(0.0);
+            if mb > 0.0 {
+                changed = true;
+                self.history.add_freed(&system::local_date(), mb);
+                if let Some(g) = &mut self.game {
+                    g.freed_mb += mb;
+                }
+            }
+        }
+
+        // Games: lists, launcher folders, or a long fullscreen run.
+        let fs_pid = self.fullscreen.update(process::foreground_fullscreen_pid());
+        self.paths.retain(|pid, _| names.contains_key(pid));
         let mut games = Vec::new();
         for p in &procs {
-            if !any_matches(&self.cfg.games, &p.name) {
+            let fullscreen = fs_pid == Some(p.pid);
+            // exe paths are looked up once per process
+            let path = self
+                .paths
+                .entry(p.pid)
+                .or_insert_with(|| process::image_path(p.pid))
+                .clone();
+            let Some(source) = games::classify(
+                &p.name,
+                path.as_deref(),
+                fullscreen,
+                &self.cfg.games,
+                &self.cfg.not_games,
+            ) else {
                 continue;
-            }
+            };
             games.push(GameStatus {
                 name: p.name.clone(),
                 pid: p.pid,
                 ram_mb: process::working_set(p.pid) as f64 / MB,
+                source: Some(source),
             });
             if self.boosted_games.insert(p.pid) {
                 self.remember(p.pid);
@@ -335,23 +583,60 @@ impl Session {
             }
         }
         self.boosted_games.retain(|pid| names.contains_key(pid));
-        let mut prompt = false;
-        if !games.is_empty() {
-            self.last_game_seen = Some(now);
-            self.game_prompted = false;
-        } else if let Some(t) = self.last_game_seen
-            && !self.game_prompted
-            && now.saturating_sub(t) >= self.cfg.game_gone_prompt_secs
-        {
-            self.game_prompted = true;
-            prompt = true;
+        // A game counts once it has been in front: launchers in the tray and emulator
+        // services never start game mode on their own.
+        if let Some(f) = fg {
+            self.seen_front.insert(f);
+        }
+        self.seen_front.retain(|pid| names.contains_key(pid));
+        let playing: Vec<&GameStatus> = games
+            .iter()
+            .filter(|g| self.seen_front.contains(&g.pid))
+            .collect();
+        self.game_seen = !playing.is_empty();
+        if let Some(g) = playing.iter().max_by(|a, b| a.ram_mb.total_cmp(&b.ram_mb)) {
+            self.last_game_name = g.name.clone();
+        }
+        let name = self.last_game_name.clone();
+        let change = self.ctl.update(now, self.game_seen);
+        let notice = self.apply_change(change, &name);
+        if notice.is_some() {
+            changed = true;
         }
 
         if changed {
             self.file.save();
+            self.history.save();
         }
-        self.write_status(mem, games, &cpu);
-        prompt
+        self.write_status(memory::info(), games, &cpu);
+        notice
+    }
+
+    /// Fold this tick's system CPU and RAM into the per-minute history.
+    fn sample_history(&mut self, mem: &memory::MemInfo) {
+        let (idle, total) = system::cpu_times_total();
+        let (pi, pt) = self.sys_cpu_prev;
+        self.sys_cpu_prev = (idle, total);
+        let dt = total.saturating_sub(pt);
+        let cpu = if dt == 0 {
+            0.0
+        } else {
+            100.0 * (1.0 - idle.saturating_sub(pi) as f64 / dt as f64)
+        };
+        self.minute.0 += cpu.clamp(0.0, 100.0);
+        self.minute.1 += mem.load_pct as f64;
+        self.minute.2 += 1;
+        let per_minute = (60 / self.cfg.tick_secs.max(1)).max(1) as u32;
+        if self.minute.2 >= per_minute {
+            let n = self.minute.2 as f64;
+            self.cpu_hist.push_back((self.minute.0 / n).round() as u8);
+            self.ram_hist.push_back((self.minute.1 / n).round() as u8);
+            while self.cpu_hist.len() > 1440 {
+                self.cpu_hist.pop_front();
+                self.ram_hist.pop_front();
+            }
+            self.minute = (0.0, 0.0, 0);
+        }
     }
 
     /// Record a process's original priority before the first change.
@@ -449,7 +734,7 @@ impl Session {
         }
         let after = self.unit_ram(&k);
         self.note(format!(
-            "RAM tight: trimmed idle {} (-{:.0} MB)",
+            "Trimmed idle {} (-{:.0} MB)",
             unit.label,
             (before - after).max(0.0)
         ));
@@ -473,6 +758,7 @@ impl Session {
                     / MB,
                 cpu: u.pids.iter().filter_map(|p| cpu.get(p)).sum(),
                 procs: u.pids.len(),
+                process: u.process.clone(),
             })
             .collect();
         units.sort_by(|a, b| a.group.cmp(&b.group).then(b.ram_mb.total_cmp(&a.ram_mb)));
@@ -487,12 +773,24 @@ impl Session {
             units,
             games,
             log: self.log.iter().cloned().collect(),
+            mode: self.ctl.mode,
+            level: self.brain.level,
+            game_since: self.game.as_ref().map_or(0, |g| g.started),
+            freed_today_mb: self.history.freed_on(&system::local_date()),
+            freed_week_mb: self.history.last_days(7).freed_mb,
+            tab_sleep: browsers::is_on(),
+            cpu_hist: self.cpu_hist.iter().copied().collect(),
+            ram_hist: self.ram_hist.iter().copied().collect(),
         }
         .save();
     }
 
-    /// Turn gaming mode off and put everything back.
+    /// Stop watching and put everything back.
     pub fn restore(mut self) {
+        if self.ctl.mode == Mode::Game {
+            self.leave_game();
+        }
+        self.history.save();
         let pids: Vec<u32> = self.file.touched.iter().map(|t| t.pid).collect();
         for pid in pids {
             self.restore_pid(pid);

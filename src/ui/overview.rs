@@ -1,0 +1,718 @@
+//! Overview: live CPU, memory and GPU, the process table that replaces Task Manager,
+//! and a side column with what is resting, the drives and this week.
+use super::monitor::{AppRow, Kind, Snapshot};
+use super::theme::*;
+use super::{App, page_title};
+use crate::engine::brain::Phase;
+use crate::engine::command::Command;
+use crate::engine::status::Status;
+use eframe::egui::{
+    self, Align, Align2, Color32, FontFamily, FontId, Layout, Margin, Rect, RichText, Sense,
+    Stroke, StrokeKind, Ui, pos2, vec2,
+};
+
+const RANGES: [&str; 4] = ["15m", "1h", "6h", "24h"];
+const FILTERS: [&str; 5] = ["All", "Apps", "Agents", "Games", "Windows"];
+const ROWS: usize = 12;
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    let st = app.live_status().cloned();
+    let resting = st.as_ref().map_or(0, |s| {
+        s.units
+            .iter()
+            .filter(|u| u.phase != Some(Phase::Working))
+            .count()
+    });
+    ui.horizontal(|ui| {
+        let chip = if st.is_none() {
+            ("Watcher starting", FAINT)
+        } else if resting == 0 {
+            ("Nothing needs you", REST)
+        } else {
+            ("Resting apps are on hold", REST)
+        };
+        page_title(ui, "Overview", Some(chip));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(i) = segmented(ui, &RANGES, app.range) {
+                app.range = i;
+            }
+        });
+    });
+    ui.add_space(16.0);
+
+    let Some(live) = app.live.clone() else {
+        card(ui, |ui| {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| ui.label(dim("Reading your PC...")));
+            ui.add_space(40.0);
+        });
+        return;
+    };
+
+    metrics(app, ui, &live, st.as_ref());
+    ui.add_space(14.0);
+
+    let side = 300.0;
+    let gap = 14.0;
+    // card borders sit outside the set width: keep two pixels of slack per column
+    let main_w = (ui.available_width() - side - gap - 4.0).max(420.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.vertical(|ui| {
+            ui.set_width(main_w);
+            processes(app, ui, &live, st.as_ref());
+        });
+        ui.vertical(|ui| {
+            ui.set_width(side - 2.0);
+            side_column(app, ui, st.as_ref());
+        });
+    });
+}
+
+fn series(app: &App, live: &Snapshot, st: Option<&Status>, which: usize) -> Vec<f32> {
+    if app.range == 0 || which == 2 {
+        return match which {
+            0 => live.cpu_hist.clone(),
+            1 => live.ram_hist.clone(),
+            _ => live.gpu_hist.clone(),
+        };
+    }
+    let want = [15, 60, 360, 1440][app.range];
+    let hist = st.map(|s| if which == 0 { &s.cpu_hist } else { &s.ram_hist });
+    match hist {
+        Some(h) if h.len() >= 2 => h.iter().rev().take(want).rev().map(|v| *v as f32).collect(),
+        _ => match which {
+            0 => live.cpu_hist.clone(),
+            _ => live.ram_hist.clone(),
+        },
+    }
+}
+
+fn metrics(app: &App, ui: &mut Ui, live: &Snapshot, st: Option<&Status>) {
+    let gap = 14.0;
+    let w = (ui.available_width() - gap * 2.0) / 3.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        let cores_busy = live.cpu / 100.0 * live.cores as f32;
+        metric(
+            ui,
+            w,
+            Icon::Cpu,
+            "CPU",
+            &format!("{:.0}", live.cpu),
+            "%",
+            &format!("{cores_busy:.1} of {} cores", live.cores),
+            &series(app, live, st, 0),
+            100.0,
+            ACCENT,
+        );
+        let pct = live.ram_used_gb / live.ram_total_gb.max(0.1) * 100.0;
+        metric(
+            ui,
+            w,
+            Icon::Chip,
+            "Memory",
+            &format!("{:.1}", live.ram_used_gb),
+            "GB",
+            &format!("{pct:.0}% of {:.0} GB", live.ram_total_gb),
+            &series(app, live, st, 1),
+            100.0,
+            REST,
+        );
+        match live.gpu {
+            Some(g) => metric(
+                ui,
+                w,
+                Icon::Gpu,
+                "GPU",
+                &format!("{g:.0}"),
+                "%",
+                if app.range == 0 {
+                    "busiest engine"
+                } else {
+                    "since this window opened"
+                },
+                &series(app, live, st, 2),
+                100.0,
+                GAME,
+            ),
+            None => metric(
+                ui,
+                w,
+                Icon::Gpu,
+                "GPU",
+                "--",
+                "",
+                "counters unavailable",
+                &[],
+                100.0,
+                GAME,
+            ),
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn metric(
+    ui: &mut Ui,
+    w: f32,
+    icon: Icon,
+    label: &str,
+    value: &str,
+    unit: &str,
+    sub: &str,
+    hist: &[f32],
+    max: f32,
+    color: Color32,
+) {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(14)
+        .inner_margin(Margin::same(18))
+        .show(ui, |ui| {
+            // frame border included: the three cards and two gaps fill the row exactly
+            ui.set_width(w - 38.0);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    draw_icon(ui.painter(), r.center(), 14.0, icon, DIM);
+                    eyebrow(ui, label);
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    big_number(ui, value, unit, 30.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(sub).size(12.0).color(FAINT));
+                    });
+                });
+                ui.add_space(6.0);
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+                if hist.len() >= 2 {
+                    sparkline(ui, rect, hist, max, color);
+                } else {
+                    ui.painter().line_segment(
+                        [rect.left_bottom(), rect.right_bottom()],
+                        Stroke::new(1.0, BORDER),
+                    );
+                }
+            });
+        });
+}
+
+/// What Rustle is doing with this app, from the watcher's units.
+fn row_phase(row: &AppRow, st: Option<&Status>) -> Option<Phase> {
+    let st = st?;
+    let mut phases = st
+        .units
+        .iter()
+        .filter(|u| u.process == row.name)
+        .filter_map(|u| u.phase);
+    let first = phases.next()?;
+    Some(phases.fold(first, |a, b| {
+        if a == Phase::Working || b == Phase::Working {
+            Phase::Working
+        } else if a == Phase::Resting || b == Phase::Resting {
+            Phase::Resting
+        } else {
+            Phase::Trimmed
+        }
+    }))
+}
+
+fn status_of(row: &AppRow, st: Option<&Status>) -> (&'static str, Color32) {
+    match (row.kind, row_phase(row, st)) {
+        (Kind::Game, _) => ("Game", GAME),
+        (_, Some(Phase::Working)) => ("Working", ACCENT),
+        (_, Some(Phase::Resting)) => ("Resting", REST),
+        (_, Some(Phase::Trimmed)) => ("Trimmed", REST),
+        (Kind::Windows, None) => ("Windows", FAINT),
+        _ => ("", FAINT),
+    }
+}
+
+fn processes(app: &mut App, ui: &mut Ui, live: &Snapshot, st: Option<&Status>) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            title(ui, "Top processes");
+            ui.label(RichText::new(live.process_count.to_string()).color(FAINT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(i) = segmented(ui, &FILTERS, app.filter) {
+                    app.filter = i;
+                    app.expanded = None;
+                }
+            });
+        });
+        ui.add_space(10.0);
+
+        let w = ui.available_width();
+        let cols = Cols::new(w);
+        header(app, ui, &cols);
+
+        let rows: Vec<&AppRow> = {
+            let mut v: Vec<&AppRow> = live
+                .apps
+                .iter()
+                .filter(|a| match app.filter {
+                    1 => a.kind == Kind::App,
+                    2 => a.kind == Kind::Agent,
+                    3 => a.kind == Kind::Game,
+                    4 => a.kind == Kind::Windows,
+                    _ => true,
+                })
+                .collect();
+            if app.sort_ram {
+                v.sort_by(|a, b| b.ram_mb.total_cmp(&a.ram_mb));
+            }
+            v
+        };
+        let total = rows.len();
+        for row in rows.into_iter().take(ROWS) {
+            process_row(app, ui, &cols, row, st);
+        }
+        if total > ROWS {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("{} more", total - ROWS))
+                    .size(12.0)
+                    .color(FAINT),
+            );
+        }
+    });
+}
+
+struct Cols {
+    status: f32,
+    cpu: f32,
+    ram: f32,
+    w: f32,
+}
+
+impl Cols {
+    fn new(w: f32) -> Cols {
+        // right-aligned numbers: memory and GPU at the end, CPU bar before them
+        Cols {
+            status: w * 0.42,
+            cpu: w * 0.56,
+            ram: w - 64.0,
+            w,
+        }
+    }
+}
+
+fn header(app: &mut App, ui: &mut Ui, c: &Cols) {
+    let (rect, _) = ui.allocate_exact_size(vec2(c.w, 24.0), Sense::hover());
+    let font = FontId::new(11.5, medium());
+    let p = ui.painter();
+    let y = rect.center().y;
+    p.text(
+        pos2(rect.left() + 12.0, y),
+        Align2::LEFT_CENTER,
+        "Process",
+        font.clone(),
+        FAINT,
+    );
+    p.text(
+        pos2(rect.left() + c.status, y),
+        Align2::LEFT_CENTER,
+        "Status",
+        font.clone(),
+        FAINT,
+    );
+    for (label, x, ram) in [("CPU", c.cpu, false), ("Memory", c.ram, true)] {
+        let on = app.sort_ram == ram;
+        let text = if on {
+            format!("{label} ↓")
+        } else {
+            label.to_string()
+        };
+        let align = if ram {
+            Align2::RIGHT_CENTER
+        } else {
+            Align2::LEFT_CENTER
+        };
+        let r = p.text(
+            pos2(rect.left() + x, y),
+            align,
+            text,
+            font.clone(),
+            if on { DIM } else { FAINT },
+        );
+        let resp = ui
+            .interact(r.expand(4.0), ui.scope_id().with(label), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.clicked() {
+            app.sort_ram = ram;
+        }
+    }
+    ui.painter().text(
+        pos2(rect.right() - 12.0, y),
+        Align2::RIGHT_CENTER,
+        "GPU",
+        font,
+        FAINT,
+    );
+    ui.painter().line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        Stroke::new(1.0, BORDER),
+    );
+}
+
+fn process_row(app: &mut App, ui: &mut Ui, c: &Cols, row: &AppRow, st: Option<&Status>) {
+    let open = app.expanded.as_deref() == Some(row.name.as_str());
+    let (rect, resp) = ui.allocate_exact_size(vec2(c.w, 38.0), Sense::click());
+    let hovered = resp.hovered();
+    if hovered || open {
+        ui.painter()
+            .rect(rect, 8.0, SURFACE_HI, Stroke::NONE, StrokeKind::Inside);
+    }
+    let (status, scolor) = status_of(row, st);
+    let tint = match row.kind {
+        Kind::Game => GAME,
+        Kind::Agent => ACCENT,
+        Kind::Windows => FAINT,
+        Kind::App => REST,
+    };
+    // name
+    let mut name_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_size(
+                rect.left_top() + vec2(10.0, 8.0),
+                vec2(c.status - 20.0, 22.0),
+            ))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    avatar(&mut name_ui, &row.display, tint);
+    name_ui.add(egui::Label::new(RichText::new(&row.display).size(13.5).color(TEXT)).truncate());
+    if row.procs.len() > 1 {
+        name_ui.label(
+            RichText::new(format!("{} processes", row.procs.len()))
+                .size(12.0)
+                .color(FAINT),
+        );
+    }
+    let p = ui.painter();
+    let y = rect.center().y;
+    if !status.is_empty() {
+        p.circle_filled(pos2(rect.left() + c.status + 3.0, y), 3.0, scolor);
+        p.text(
+            pos2(rect.left() + c.status + 12.0, y),
+            Align2::LEFT_CENTER,
+            status,
+            FontId::new(12.5, FontFamily::Proportional),
+            scolor,
+        );
+    }
+    // CPU: number and a short bar
+    let cx = rect.left() + c.cpu;
+    p.text(
+        pos2(cx + 38.0, y),
+        Align2::RIGHT_CENTER,
+        format!("{:.1}%", row.cpu),
+        FontId::new(12.5, medium()),
+        TEXT,
+    );
+    let bar_w = (c.ram - c.cpu - 130.0).clamp(30.0, 120.0);
+    let bar = Rect::from_min_size(pos2(cx + 48.0, y - 2.0), vec2(bar_w, 4.0));
+    p.rect_filled(bar, 2.0, BORDER);
+    let frac = (row.cpu / 100.0)
+        .clamp(0.0, 1.0)
+        .max(if row.cpu > 0.05 { 0.03 } else { 0.0 });
+    p.rect_filled(
+        Rect::from_min_size(bar.min, vec2(bar_w * frac, 4.0)),
+        2.0,
+        ACCENT,
+    );
+
+    // hover: actions replace the memory/GPU numbers' neighbourhood
+    let has_units = st.is_some_and(|s| s.units.iter().any(|u| u.process == row.name));
+    if hovered && has_units {
+        let phase = row_phase(row, st);
+        let mut x = rect.left() + c.status - 8.0;
+        let labels: &[&str] = match phase {
+            Some(Phase::Working) => &["Rest", "Trim"],
+            _ => &["Wake", "Trim"],
+        };
+        for label in labels.iter().rev() {
+            let r = Rect::from_min_size(pos2(x - 52.0, y - 12.0), vec2(48.0, 24.0));
+            x -= 54.0;
+            let b = ui
+                .interact(r, ui.scope_id().with((label, &row.name)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().rect(
+                r,
+                7.0,
+                if b.hovered() { BORDER_HI } else { BORDER },
+                Stroke::NONE,
+                StrokeKind::Inside,
+            );
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                *label,
+                FontId::new(12.0, medium()),
+                TEXT,
+            );
+            if b.clicked() {
+                let labels: Vec<String> = st
+                    .map(|s| {
+                        s.units
+                            .iter()
+                            .filter(|u| u.process == row.name)
+                            .map(|u| u.label.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for l in labels {
+                    app.send(match *label {
+                        "Rest" => Command::Rest(l),
+                        "Wake" => Command::Wake(l),
+                        _ => Command::Trim(l),
+                    });
+                }
+                app.toast(format!("{}: {}", row.display, label.to_lowercase()));
+            }
+        }
+    }
+    let p = ui.painter();
+    p.text(
+        pos2(rect.left() + c.ram, y),
+        Align2::RIGHT_CENTER,
+        fmt_mb(row.ram_mb),
+        FontId::new(12.5, medium()),
+        TEXT,
+    );
+    p.text(
+        pos2(rect.right() - 12.0, y),
+        Align2::RIGHT_CENTER,
+        if row.gpu >= 0.5 {
+            format!("{:.0}%", row.gpu)
+        } else {
+            "-".into()
+        },
+        FontId::new(12.5, FontFamily::Proportional),
+        if row.gpu >= 0.5 { TEXT } else { FAINT },
+    );
+
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        app.expanded = if open { None } else { Some(row.name.clone()) };
+    }
+    let protected =
+        row.kind == Kind::Windows || crate::config::any_matches(&app.cfg.never_touch, &row.name);
+    resp.context_menu(|ui| {
+        ui.set_min_width(180.0);
+        if ui
+            .add_enabled(!protected, egui::Button::new("End task..."))
+            .clicked()
+        {
+            app.confirm_end = Some(row.clone());
+            ui.close();
+        }
+        if ui.button("Never rest this app").clicked() {
+            app.send(Command::NeverRest(row.name.clone()));
+            app.toast(format!("{} will never rest", row.display));
+            ui.close();
+        }
+        if protected {
+            ui.label(
+                RichText::new("Windows and protected apps can't be ended here.")
+                    .size(11.5)
+                    .color(FAINT),
+            );
+        }
+    });
+
+    if open {
+        for p in row.procs.iter().take(8) {
+            let (r, _) = ui.allocate_exact_size(vec2(c.w, 24.0), Sense::hover());
+            let y = r.center().y;
+            let painter = ui.painter();
+            let f = FontId::new(12.0, FontFamily::Monospace);
+            painter.text(
+                pos2(r.left() + 44.0, y),
+                Align2::LEFT_CENTER,
+                format!("pid {}", p.pid),
+                f.clone(),
+                FAINT,
+            );
+            painter.text(
+                pos2(r.left() + c.cpu + 38.0, y),
+                Align2::RIGHT_CENTER,
+                format!("{:.1}%", p.cpu),
+                FontId::new(12.0, FontFamily::Proportional),
+                DIM,
+            );
+            painter.text(
+                pos2(r.left() + c.ram, y),
+                Align2::RIGHT_CENTER,
+                fmt_mb(p.ram_mb),
+                FontId::new(12.0, FontFamily::Proportional),
+                DIM,
+            );
+            if p.gpu >= 0.5 {
+                painter.text(
+                    pos2(r.right() - 12.0, y),
+                    Align2::RIGHT_CENTER,
+                    format!("{:.0}%", p.gpu),
+                    FontId::new(12.0, FontFamily::Proportional),
+                    DIM,
+                );
+            }
+        }
+        if row.procs.len() > 8 {
+            ui.label(
+                RichText::new(format!("      + {} more", row.procs.len() - 8))
+                    .size(11.5)
+                    .color(FAINT),
+            );
+        }
+        ui.add_space(4.0);
+    }
+}
+
+pub fn end_task_modal(app: &mut App, ctx: &egui::Context) {
+    let Some(row) = app.confirm_end.clone() else {
+        return;
+    };
+    let mut close = false;
+    egui::Modal::new(egui::Id::unique("end-task")).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.label(
+            RichText::new(format!("End {}?", row.display))
+                .size(18.0)
+                .family(semibold()),
+        );
+        ui.add_space(4.0);
+        ui.label(dim(format!(
+            "This closes {} process{} right away. Anything unsaved in it is lost. \
+             Resting it instead keeps your work.",
+            row.procs.len(),
+            if row.procs.len() == 1 { "" } else { "es" }
+        )));
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if button(ui, "End task", Tone::Danger, true).clicked() {
+                let msg = match super::monitor::end_task(&row, &app.cfg) {
+                    Ok(n) => format!("Ended {} ({n} processes)", row.display),
+                    Err(e) => e,
+                };
+                app.toast(msg);
+                close = true;
+            }
+            if button(ui, "Keep it", Tone::Quiet, true).clicked() {
+                close = true;
+            }
+        });
+    });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.confirm_end = None;
+    }
+}
+
+fn side_column(app: &mut App, ui: &mut Ui, st: Option<&Status>) {
+    // Resting
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            title(ui, "Resting");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, "Trim all", Tone::Quiet, st.is_some()).clicked() {
+                    app.send(Command::TrimIdleNow);
+                    app.toast("Trimming every resting app");
+                }
+            });
+        });
+        ui.add_space(6.0);
+        let mut units: Vec<_> = st
+            .map(|s| {
+                s.units
+                    .iter()
+                    .filter(|u| u.phase != Some(Phase::Working))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        units.sort_by(|a, b| b.ram_mb.total_cmp(&a.ram_mb));
+        if units.is_empty() {
+            ui.label(dim("Nothing is resting. Apps rest after they go quiet."));
+        }
+        for u in units.iter().take(6) {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.0, REST);
+                ui.add(egui::Label::new(RichText::new(&u.label).size(13.0)).truncate());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(fmt_mb(u.ram_mb)).size(12.5).family(medium()));
+                    ui.label(RichText::new(fmt_dur(u.quiet_secs)).size(12.0).color(FAINT));
+                });
+            });
+        }
+        if units.len() > 6 {
+            ui.label(
+                RichText::new(format!("+ {} more", units.len() - 6))
+                    .size(12.0)
+                    .color(FAINT),
+            );
+        }
+    });
+    ui.add_space(14.0);
+
+    // Drives
+    card(ui, |ui| {
+        title(ui, "Drives");
+        ui.add_space(6.0);
+        for (letter, free, total) in crate::sys::system::fixed_drives() {
+            const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+            let used = 1.0 - free as f64 / total as f64;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&letter).family(medium()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{:.0} GB free of {:.0} GB",
+                            free as f64 / GB,
+                            total as f64 / GB
+                        ))
+                        .size(12.0)
+                        .color(FAINT),
+                    );
+                });
+            });
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+            ui.painter().rect_filled(r, 3.0, SURFACE_HI);
+            let c = if used > 0.9 { WARN } else { REST };
+            ui.painter().rect_filled(
+                Rect::from_min_size(r.min, vec2(r.width() * used as f32, 6.0)),
+                3.0,
+                c,
+            );
+            ui.add_space(8.0);
+        }
+    });
+    ui.add_space(14.0);
+
+    // This week
+    card(ui, |ui| {
+        title(ui, "This week");
+        ui.add_space(6.0);
+        let week = app.history.last_days(7);
+        let sessions = app
+            .history
+            .sessions
+            .iter()
+            .filter(|s| crate::engine::status::unix_now().saturating_sub(s.ended) < 7 * 86400)
+            .count();
+        for (k, v) in [
+            ("Memory handed back", fmt_mb(week.freed_mb)),
+            ("Apps rested", week.rests.to_string()),
+            ("Game sessions", sessions.to_string()),
+        ] {
+            ui.horizontal(|ui| {
+                ui.label(dim(k));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(v).family(medium()));
+                });
+            });
+        }
+    });
+}

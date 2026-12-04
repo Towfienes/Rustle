@@ -85,9 +85,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if app.running_names.is_empty() {
         app.running_names = running_app_names();
     }
-    ui.label(RichText::new("Lists").size(28.0).family(semibold()));
-    ui.label(dim("Who gets what during gaming mode. Changes save instantly and apply the next time gaming mode starts."));
-    ui.add_space(14.0);
 
     let running = app.running_names.clone();
     let mut changed = false;

@@ -225,6 +225,42 @@ pub fn foreground_pid() -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
+/// The pid of the window in front when it covers its whole monitor without a title bar
+/// (borderless or exclusive fullscreen: games, videos, slides). A maximized window keeps its
+/// title bar, so it does not count.
+pub fn foreground_fullscreen_pid() -> Option<u32> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd == 0 || hwnd == GetShellWindow() || hwnd == GetDesktopWindow() {
+            return None;
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if style & WS_CAPTION == WS_CAPTION {
+            return None;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r) == 0 {
+            return None;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+            return None;
+        }
+        let m = mi.rcMonitor;
+        let covers =
+            r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
+        if !covers {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        (pid != 0).then_some(pid)
+    }
+}
+
 /// Child lists keyed by parent pid.
 pub fn children_map(procs: &[ProcInfo]) -> HashMap<u32, Vec<u32>> {
     let mut map: HashMap<u32, Vec<u32>> = HashMap::new();

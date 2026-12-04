@@ -1,9 +1,14 @@
-// Rustle's mark: a moonlit crescent on a navy tile, drawn in code so the tray,
-// the window and the .exe icon (via build.rs, which `include!`s this file) all match.
-// Keep it free of crate imports: build.rs compiles it on its own.
+// Rustle's mark: three stacked bars on a copper tile (amber in game mode), drawn in code
+// so the tray, the window and the .exe icon (via build.rs, which `include!`s this file)
+// all match. Keep it free of crate imports: build.rs compiles it on its own.
 
-/// RGBA pixels, row-major, top row first.
+/// The everyday mark: copper tile.
 pub fn render_icon(size: u32) -> Vec<u8> {
+    render_mark(size, false)
+}
+
+/// RGBA pixels, row-major, top row first. `game` swaps copper for amber.
+pub fn render_mark(size: u32, game: bool) -> Vec<u8> {
     const SS: u32 = 4; // supersampling per axis
     let mut px = vec![0u8; (size * size * 4) as usize];
     let s = size as f32;
@@ -14,7 +19,7 @@ pub fn render_icon(size: u32) -> Vec<u8> {
                 for sx in 0..SS {
                     let u = (x as f32 + (sx as f32 + 0.5) / SS as f32) / s;
                     let v = (y as f32 + (sy as f32 + 0.5) / SS as f32) / s;
-                    let (cr, cg, cb, ca) = shade(u, v);
+                    let (cr, cg, cb, ca) = shade(u, v, game);
                     r += cr * ca;
                     g += cg * ca;
                     b += cb * ca;
@@ -34,30 +39,35 @@ pub fn render_icon(size: u32) -> Vec<u8> {
     px
 }
 
-fn inside_rounded_square(u: f32, v: f32, radius: f32) -> bool {
-    let cx = u.clamp(radius, 1.0 - radius);
-    let cy = v.clamp(radius, 1.0 - radius);
-    (u - cx).powi(2) + (v - cy).powi(2) <= radius * radius
-}
-
-fn in_disc(u: f32, v: f32, cx: f32, cy: f32, r: f32) -> bool {
+fn inside_rounded_rect(u: f32, v: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> bool {
+    if u < x0 || u > x1 || v < y0 || v > y1 {
+        return false;
+    }
+    // a pill's two clamp bounds can cross by a rounding error
+    let span = |a: f32, b: f32, t: f32| if a < b { t.clamp(a, b) } else { (a + b) / 2.0 };
+    let cx = span(x0 + r, x1 - r, u);
+    let cy = span(y0 + r, y1 - r, v);
     (u - cx).powi(2) + (v - cy).powi(2) <= r * r
 }
 
 /// Colour at a point in unit space, straight alpha.
-fn shade(u: f32, v: f32) -> (f32, f32, f32, f32) {
-    if !inside_rounded_square(u, v, 0.24) {
+fn shade(u: f32, v: f32, game: bool) -> (f32, f32, f32, f32) {
+    if !inside_rounded_rect(u, v, 0.0, 0.0, 1.0, 1.0, 0.26) {
         return (0.0, 0.0, 0.0, 0.0);
     }
-    // Crescent: a moon disc with a bite taken out of its upper right.
-    let moon = in_disc(u, v, 0.46, 0.52, 0.28) && !in_disc(u, v, 0.585, 0.40, 0.235);
-    let star = in_disc(u, v, 0.735, 0.70, 0.045);
-    if moon || star {
-        // moonlight teal, a touch brighter at the top
-        let t = v * 0.25;
-        return (0.53 - t * 0.2, 0.93 - t * 0.1, 0.86 - t * 0.1, 1.0);
+    // three bars, shorter as they go down: apps settling to rest
+    let bars = [(0.24, 0.76, 0.27), (0.24, 0.64, 0.45), (0.24, 0.52, 0.63)];
+    let h = 0.10;
+    for (x0, x1, y0) in bars {
+        if inside_rounded_rect(u, v, x0, y0, x1, y0 + h, h / 2.0) {
+            // graphite ink
+            return (0.110, 0.102, 0.118, 1.0);
+        }
     }
-    // navy tile, deeper towards the bottom
-    let t = v;
-    (0.067 - 0.03 * t, 0.122 - 0.05 * t, 0.278 - 0.10 * t, 1.0)
+    let t = v * 0.08; // a touch deeper at the bottom
+    if game {
+        (0.922 - t, 0.729 - t, 0.416 - t, 1.0) // amber #EBBA6A
+    } else {
+        (0.898 - t, 0.541 - t, 0.376 - t, 1.0) // copper #E58A60
+    }
 }

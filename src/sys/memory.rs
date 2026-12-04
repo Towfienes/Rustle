@@ -24,6 +24,19 @@ pub fn info() -> MemInfo {
     }
 }
 
+/// File cache Windows keeps in RAM (standby and modified pages), in GB. It is counted as
+/// available: Windows hands it to apps the moment they ask.
+pub fn cache_gb() -> f64 {
+    let mut p = PERFORMANCE_INFORMATION {
+        cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
+        ..Default::default()
+    };
+    if unsafe { K32GetPerformanceInfo(&mut p, p.cb) } == 0 {
+        return 0.0;
+    }
+    (p.SystemCache as f64 * p.PageSize as f64) / (1024.0 * 1024.0 * 1024.0)
+}
+
 /// Enable a privilege the elevated token already holds but has switched off.
 pub fn enable_privilege(name: &str) -> bool {
     unsafe {

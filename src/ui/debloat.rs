@@ -12,7 +12,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("Debloat").size(28.0).family(semibold()));
+            super::page_title(ui, "Debloat", None);
             ui.label(dim("Switch off what starts with Windows and runs in the background. Every switch can be flipped back."));
         });
     });

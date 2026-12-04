@@ -1,21 +1,20 @@
-//! Gaming mode's background process: tray icon, a tick every few seconds,
-//! and a named event the window uses to end the session.
+//! Rustle's background process: tray icon, a tick every few seconds, game mode on and off,
+//! and two named events from the window (stop, and "a command is waiting").
 use crate::config::Config;
-use crate::engine::session::{self, Session};
+use crate::engine::command::{self, Command};
+use crate::engine::games::Mode;
+use crate::engine::session::{self, Notice, Session};
 use crate::sys::ffi::*;
-use crate::sys::system;
 use crate::sys::tray::{Tray, TrayEvent};
+use crate::sys::{events, system};
 use std::time::{Duration, Instant};
 
-pub const STOP_EVENT: &str = "Local\\Rustle.Stop";
-const MUTEX: &str = "Local\\Rustle.Watcher";
+pub const STOP_EVENT: &str = r"Local\Rustle.Stop";
+const MUTEX: &str = r"Local\Rustle.Watcher";
 
 /// Ask a running watcher to restore and exit. False if none is running.
 pub fn signal_stop() -> bool {
-    unsafe {
-        let h = Handle(OpenEventW(EVENT_MODIFY_STATE, 0, wide(STOP_EVENT).as_ptr()));
-        h.is_valid() && SetEvent(h.0) != 0
-    }
+    events::signal(STOP_EVENT)
 }
 
 pub fn is_running() -> bool {
@@ -29,6 +28,17 @@ fn open_window() {
     let _ = std::process::Command::new(system::exe_path()).spawn();
 }
 
+fn tell(tray: &Option<Tray>, notice: &Notice) {
+    let Some(t) = tray else { return };
+    match notice {
+        Notice::GameOn(name) => t.balloon(
+            &format!("Game mode: {name}"),
+            "Your game gets the room. Other apps rest until you're done.",
+        ),
+        Notice::GameOff(summary) => t.balloon("Game mode off", summary),
+    }
+}
+
 pub fn run() {
     // One watcher at a time.
     let _mutex = unsafe {
@@ -38,35 +48,45 @@ pub fn run() {
         }
         m
     };
-    let stop = Handle(unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(STOP_EVENT).as_ptr()) });
+    let stop = events::create(STOP_EVENT);
+    let cmd_event = events::create(command::EVENT);
+    let handles = [stop.0, cmd_event.0];
 
     let cfg = Config::load();
     let tick = Duration::from_secs(cfg.tick_secs.max(2));
-    let mut tray = Tray::new("Rustle: gaming mode");
+    let mut tray = Tray::new("Rustle");
     let mut session = Session::start(cfg);
-    if let Some(t) = &tray {
-        t.balloon(
-            "Gaming mode is on",
-            "Busy apps keep working. Idle ones rest until you need them.",
-        );
-    }
+    // commands sent while no watcher ran are stale
+    let _ = command::take();
 
-    // Only the "game closed" balloon ends the session when clicked.
-    let mut restore_balloon = false;
     let mut next = Instant::now();
     'outer: loop {
         let wait = next.saturating_duration_since(Instant::now()).as_millis() as u32;
-        let r = unsafe { MsgWaitForMultipleObjects(1, &stop.0, 0, wait, QS_ALLINPUT) };
+        let r = unsafe { MsgWaitForMultipleObjects(2, handles.as_ptr(), 0, wait, QS_ALLINPUT) };
         if r == WAIT_OBJECT_0 {
             break;
+        }
+        let mut notices = Vec::new();
+        if r == WAIT_OBJECT_0 + 1 {
+            for c in command::take() {
+                notices.extend(session.handle(c));
+            }
+            // show the result right away
+            next = Instant::now();
         }
         if let Some(t) = &tray {
             for e in t.pump() {
                 match e {
-                    TrayEvent::Open => open_window(),
+                    TrayEvent::Open | TrayEvent::BalloonClicked => open_window(),
                     TrayEvent::Restore => break 'outer,
-                    TrayEvent::BalloonClicked if restore_balloon => break 'outer,
-                    TrayEvent::BalloonClicked => open_window(),
+                    TrayEvent::ToggleGame => {
+                        let to = match session.mode() {
+                            Mode::Game => Mode::Everyday,
+                            Mode::Everyday => Mode::Game,
+                        };
+                        notices.extend(session.handle(Command::SetMode(to)));
+                        next = Instant::now();
+                    }
                     TrayEvent::Max => {
                         let ok = system::message_box(
                             "MAX boost closes every app on the MAX list, including Claude, Codex and Orca.\n\
@@ -77,7 +97,6 @@ pub fn run() {
                         if ok == IDYES {
                             let msg = session::max_boost(&session.cfg);
                             t.balloon("MAX boost done", &msg);
-                            restore_balloon = false;
                         }
                     }
                 }
@@ -85,21 +104,19 @@ pub fn run() {
         }
         if Instant::now() >= next {
             next = Instant::now() + tick;
-            let ask_restore = session.tick();
+            notices.extend(session.tick());
             if let Some(t) = &mut tray {
                 let (w, r, tr) = session.phase_counts();
-                t.set_tip(&format!(
-                    "Rustle: gaming mode\n{w} working, {} resting",
-                    r + tr
-                ));
-                if ask_restore {
-                    t.balloon(
-                        "Your game is closed",
-                        "Click here to end gaming mode and restore everything.",
-                    );
-                    restore_balloon = true;
-                }
+                let mode = match session.mode() {
+                    Mode::Game => "Game mode",
+                    Mode::Everyday => "Everyday",
+                };
+                t.set_game(session.mode() == Mode::Game);
+                t.set_tip(&format!("Rustle: {mode}\n{w} working, {} resting", r + tr));
             }
+        }
+        for n in &notices {
+            tell(&tray, n);
         }
     }
     drop(tray.take());

@@ -1,5 +1,5 @@
 //! Notification-area icon for the watcher: a hidden window, a right-click menu
-//! and balloon notifications. Plain Win32, so gaming mode costs a few MB.
+//! and balloon notifications. Plain Win32, so the watcher costs a few MB.
 use super::ffi::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -10,12 +10,14 @@ const ICON_ID: u32 = 1;
 const CMD_OPEN: usize = 1;
 const CMD_RESTORE: usize = 2;
 const CMD_MAX: usize = 3;
+const CMD_GAME: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayEvent {
     Open,
     Restore,
     Max,
+    ToggleGame,
     BalloonClicked,
 }
 
@@ -23,12 +25,14 @@ thread_local! {
     static EVENTS: RefCell<VecDeque<TrayEvent>> = const { RefCell::new(VecDeque::new()) };
     static TASKBAR_CREATED: RefCell<u32> = const { RefCell::new(0) };
     static READD: RefCell<bool> = const { RefCell::new(false) };
+    static GAME_ON: RefCell<bool> = const { RefCell::new(false) };
 }
 
 pub struct Tray {
     hwnd: HWND,
     icon: HICON,
     tip: String,
+    game: bool,
 }
 
 fn push(e: TrayEvent) {
@@ -59,11 +63,19 @@ unsafe fn show_menu(hwnd: HWND) {
     unsafe {
         let menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, CMD_OPEN, wide("Open Rustle").as_ptr());
+        let game = GAME_ON.with(|g| *g.borrow());
+        let flags = if game {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        AppendMenuW(menu, flags, CMD_GAME, wide("Game mode").as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(
             menu,
             MF_STRING,
             CMD_RESTORE,
-            wide("End gaming mode (restore)").as_ptr(),
+            wide("Quit Rustle (put everything back)").as_ptr(),
         );
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(
@@ -90,6 +102,7 @@ unsafe fn show_menu(hwnd: HWND) {
             CMD_OPEN => push(TrayEvent::Open),
             CMD_RESTORE => push(TrayEvent::Restore),
             CMD_MAX => push(TrayEvent::Max),
+            CMD_GAME => push(TrayEvent::ToggleGame),
             _ => {}
         }
     }
@@ -115,6 +128,14 @@ pub fn icon_from_rgba(rgba: &[u8], size: u32) -> HICON {
             bgra.as_ptr(),
         )
     }
+}
+
+fn mark(game: bool) -> HICON {
+    let size = unsafe {
+        GetSystemMetrics(49 /* SM_CXSMICON */)
+    }
+    .max(16) as u32;
+    icon_from_rgba(&crate::art::render_mark(size, game), size)
 }
 
 impl Tray {
@@ -157,12 +178,12 @@ impl Tray {
             TASKBAR_CREATED.with(|t| {
                 *t.borrow_mut() = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())
             });
-            let size = GetSystemMetrics(49 /* SM_CXSMICON */).max(16) as u32;
-            let icon = icon_from_rgba(&crate::art::render_icon(size), size);
+            let icon = mark(false);
             let tray = Tray {
                 hwnd,
                 icon,
                 tip: tip.to_owned(),
+                game: false,
             };
             tray.add();
             Some(tray)
@@ -184,6 +205,24 @@ impl Tray {
         d.hIcon = self.icon;
         fill_wide(&mut d.szTip, &self.tip);
         unsafe { Shell_NotifyIconW(NIM_ADD, &d) };
+    }
+
+    /// Amber mark in game mode, copper otherwise.
+    pub fn set_game(&mut self, game: bool) {
+        GAME_ON.with(|g| *g.borrow_mut() = game);
+        if game == self.game {
+            return;
+        }
+        self.game = game;
+        let old = self.icon;
+        self.icon = mark(game);
+        let mut d = self.base();
+        d.uFlags = NIF_ICON;
+        d.hIcon = self.icon;
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &d);
+            DestroyIcon(old);
+        }
     }
 
     pub fn set_tip(&mut self, tip: &str) {

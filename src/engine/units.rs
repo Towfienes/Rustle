@@ -18,6 +18,8 @@ pub struct UnitKey {
 pub struct Unit {
     pub key: UnitKey,
     pub label: String,
+    /// Root process name (normalized), for "never rest".
+    pub process: String,
     pub roots: Vec<u32>,
     /// Roots and their descendants, minus games and protected processes.
     pub pids: Vec<u32>,
@@ -96,6 +98,7 @@ pub fn build_units(procs: &[ProcInfo], cfg: &Config) -> Vec<Unit> {
             units.push(Unit {
                 key,
                 label,
+                process: p.name.clone(),
                 roots: vec![p.pid],
                 pids,
             });
