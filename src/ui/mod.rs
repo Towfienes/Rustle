@@ -1,6 +1,7 @@
 //! The window. Opened on demand; closing it frees its memory while the watcher keeps
 //! running in the tray.
 mod debloat;
+mod disk;
 mod lists;
 mod memory;
 pub mod monitor;
@@ -78,6 +79,7 @@ pub struct App {
     mem_version: u64,
     mem_relaid_at: f64,
     mem_selected: Option<String>,
+    disk: disk::DiskState,
     // lists page
     running_names: Vec<String>,
     new_entry: std::collections::HashMap<usize, String>,
@@ -145,6 +147,7 @@ impl App {
             // RUSTLE_PAGE=memory|debloat|settings|lists opens on that page (handy for screenshots).
             page: match std::env::var("RUSTLE_PAGE").unwrap_or_default().as_str() {
                 "memory" => Page::Memory,
+                "disk" => Page::Disk,
                 "lists" => Page::Lists,
                 "debloat" => Page::Debloat,
                 "settings" => Page::Settings,
@@ -174,6 +177,7 @@ impl App {
             mem_version: 0,
             mem_relaid_at: f64::MIN,
             mem_selected: None,
+            disk: disk::DiskState::default(),
             running_names: Vec::new(),
             new_entry: Default::default(),
             items: None,
@@ -321,7 +325,8 @@ impl App {
             .unwrap_or_default();
         self.nav(ui, Page::Overview, Icon::Grid, "Overview", &cpu);
         self.nav(ui, Page::Memory, Icon::Chip, "Memory", &ram);
-        self.nav(ui, Page::Disk, Icon::Disk, "Disk", "soon");
+        let disk_badge = self.disk.badge();
+        self.nav(ui, Page::Disk, Icon::Disk, "Disk", &disk_badge);
         ui.add_space(14.0);
         group_label(ui, "Optimize");
         self.nav(ui, Page::Clean, Icon::Sparkle, "Clean", "soon");
@@ -733,12 +738,7 @@ impl eframe::App for App {
                     .show(ui, |ui| match self.page {
                         Page::Overview => overview::show(self, ui),
                         Page::Memory => memory::show(self, ui),
-                        Page::Disk => coming(
-                            ui,
-                            "Disk",
-                            "v0.3",
-                            "A block map of your drive: big folders first, open one to see inside.",
-                        ),
+                        Page::Disk => disk::show(self, ui),
                         Page::Clean => coming(
                             ui,
                             "Clean",
