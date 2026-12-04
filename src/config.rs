@@ -109,6 +109,8 @@ pub struct Config {
     pub trim_after_secs: u64,
     /// Let browsers put unused tabs to sleep (their own Memory Saver / Sleeping Tabs).
     pub tab_sleep: bool,
+    /// Sites a browser must never put to sleep (calls, music).
+    pub never_sleep_sites: Vec<String>,
     /// Create the elevated scheduled task so launches skip UAC.
     pub skip_uac: bool,
     /// Start the watcher at sign-in.
@@ -219,6 +221,13 @@ impl Default for Config {
             game_level: RestLevel::Deep,
             trim_after_secs: 600,
             tab_sleep: false,
+            never_sleep_sites: strings(&[
+                "meet.google.com",
+                "teams.microsoft.com",
+                "music.youtube.com",
+                "open.spotify.com",
+                "discord.com",
+            ]),
             skip_uac: true,
             start_with_windows: true,
         }

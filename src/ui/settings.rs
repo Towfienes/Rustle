@@ -166,6 +166,40 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         } else {
             "Off."
         }));
+        ui.add_space(8.0);
+        ui.label(RichText::new("Never put these sites to sleep").family(semibold()));
+        ui.label(dim(
+            "Calls and music keep playing. Comma-separated; used the next time tab sleep is turned on.",
+        ));
+        // keep the typed text between frames, or a trailing comma would vanish while typing
+        let id = egui::Id::unique("never_sleep_sites");
+        let mut text = ui
+            .data_mut(|d| d.get_temp::<String>(id))
+            .unwrap_or_else(|| c.never_sleep_sites.join(", "));
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .desired_width(ui.available_width())
+                .margin(egui::vec2(10.0, 7.0)),
+        );
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+        if resp.changed() {
+            c.never_sleep_sites = text
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            changed = true;
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(dim("Rather switch it in the browser?"));
+            if button(ui, "Chrome settings", Tone::Quiet, true).clicked() {
+                crate::sys::browsers::open_settings("Chrome");
+            }
+            if button(ui, "Edge settings", Tone::Quiet, true).clicked() {
+                crate::sys::browsers::open_settings("Edge");
+            }
+        });
     });
     ui.add_space(12.0);
 

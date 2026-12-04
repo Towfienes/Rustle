@@ -36,6 +36,7 @@ fn tell(tray: &Option<Tray>, notice: &Notice) {
             "Your game gets the room. Other apps rest until you're done.",
         ),
         Notice::GameOff(summary) => t.balloon("Game mode off", summary),
+        Notice::Weekly(text) => t.balloon("Your week with Rustle", text),
     }
 }
 

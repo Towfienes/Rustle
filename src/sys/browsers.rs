@@ -11,6 +11,8 @@ struct Policy {
     values: &'static [(&'static str, u32)],
     /// Folder under Program Files that shows the browser is installed.
     install_dir: &'static str,
+    /// Subkey holding the never-sleep site list.
+    exceptions: &'static str,
 }
 
 const POLICIES: &[Policy] = &[
@@ -22,12 +24,14 @@ const POLICIES: &[Policy] = &[
             ("MemorySaverModeSavings", 1),
         ],
         install_dir: r"Google\Chrome\Application",
+        exceptions: "TabDiscardingExceptions",
     },
     Policy {
         browser: "Edge",
         key: r"SOFTWARE\Policies\Microsoft\Edge",
         values: &[("SleepingTabsEnabled", 1), ("SleepingTabsTimeout", 900)],
         install_dir: r"Microsoft\Edge\Application",
+        exceptions: "SleepingTabsBlockedForUrls",
     },
     Policy {
         browser: "Brave",
@@ -37,6 +41,7 @@ const POLICIES: &[Policy] = &[
             ("MemorySaverModeSavings", 1),
         ],
         install_dir: r"BraveSoftware\Brave-Browser\Application",
+        exceptions: "TabDiscardingExceptions",
     },
 ];
 
@@ -44,9 +49,11 @@ const POLICIES: &[Policy] = &[
 struct Saved {
     key: String,
     name: String,
-    /// None: the value did not exist before.
+    /// None: the value did not exist before. A name of "*" marks a list key Rustle created.
     old: Option<u32>,
 }
+
+const CREATED_LIST: &str = "*";
 
 fn backup_path() -> std::path::PathBuf {
     crate::config::data_dir().join("tab-sleep-backup.json")
@@ -63,8 +70,9 @@ pub fn is_on() -> bool {
     backup_path().exists()
 }
 
-/// Turn tab sleep on for every installed browser. Returns the browsers it reached.
-pub fn enable() -> Vec<&'static str> {
+/// Turn tab sleep on for every installed browser, keeping `never_sleep` sites awake. Returns
+/// the browsers it reached.
+pub fn enable(never_sleep: &[String]) -> Vec<&'static str> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let mut saved: Vec<Saved> = std::fs::read_to_string(backup_path())
         .ok()
@@ -90,6 +98,24 @@ pub fn enable() -> Vec<&'static str> {
             }
             let _ = key.set_value(name, value);
         }
+        // the never-sleep list: only when the browser has none yet (never touch someone's own)
+        let list = format!(r"{}\{}", p.key, p.exceptions);
+        if !never_sleep.is_empty() && hkcu.open_subkey(&list).is_err() {
+            saved.push(Saved {
+                key: list.clone(),
+                name: CREATED_LIST.into(),
+                old: None,
+            });
+            crate::engine::status::write_atomic(
+                &backup_path(),
+                &serde_json::to_string_pretty(&saved).unwrap_or_default(),
+            );
+            if let Ok((lk, _)) = hkcu.create_subkey(&list) {
+                for (i, site) in never_sleep.iter().enumerate() {
+                    let _ = lk.set_value((i + 1).to_string(), site);
+                }
+            }
+        }
         done.push(p.browser);
     }
     done
@@ -105,6 +131,10 @@ pub fn disable() {
     };
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     for s in &saved {
+        if s.name == CREATED_LIST {
+            let _ = hkcu.delete_subkey_all(&s.key);
+            continue;
+        }
         if let Ok(key) = hkcu.open_subkey_with_flags(&s.key, KEY_READ | KEY_WRITE) {
             let _ = match s.old {
                 Some(v) => key.set_value(&s.name, &v),
@@ -113,4 +143,14 @@ pub fn disable() {
         }
     }
     let _ = std::fs::remove_file(backup_path());
+}
+
+/// Open a browser's own performance settings, for people who would rather switch it there.
+pub fn open_settings(browser: &str) {
+    let (exe, page) = match browser {
+        "Edge" => ("msedge", "edge://settings/system"),
+        _ => ("chrome", "chrome://settings/performance"),
+    };
+    // `start` finds the browser through App Paths, so no install path is guessed
+    let _ = crate::sys::system::run("cmd.exe", &["/c", "start", "", exe, page]);
 }
