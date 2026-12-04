@@ -30,6 +30,7 @@ pub enum Category {
     Startup,
     Tasks,
     Services,
+    Privacy,
     Windows,
     Gaming,
 }
@@ -40,7 +41,8 @@ impl Category {
             Category::Startup => "Startup apps",
             Category::Tasks => "Background updaters",
             Category::Services => "Auto-start services",
-            Category::Windows => "Windows nags",
+            Category::Privacy => "Privacy and telemetry",
+            Category::Windows => "Ads and nags",
             Category::Gaming => "Gaming",
         }
     }
@@ -565,6 +567,304 @@ fn scan_tweaks(items: &mut Vec<Item>) {
             1,
         )],
     ));
+    // From Chris Titus Tech's WinUtil (MIT): the registry-only tweaks, each one undoable.
+    const POL: &str = r"SOFTWARE\Policies\Microsoft\Windows";
+    let lm = Hive::HKLM;
+    let cu = Hive::HKCU;
+    items.push(tweak(
+        "tweak:telemetry",
+        Category::Privacy,
+        "Telemetry and ad ID",
+        "Windows sends the least diagnostic data, and apps stop getting an advertising ID.",
+        vec![
+            set(lm, &format!(r"{POL}\DataCollection"), "AllowTelemetry", 0),
+            set(
+                cu,
+                r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo",
+                "Enabled",
+                0,
+            ),
+            set(
+                cu,
+                r"Software\Microsoft\Windows\CurrentVersion\Privacy",
+                "TailoredExperiencesWithDiagnosticDataEnabled",
+                0,
+            ),
+            set(
+                cu,
+                r"Software\Microsoft\Siuf\Rules",
+                "NumberOfSIUFInPeriod",
+                0,
+            ),
+            set(
+                cu,
+                r"Software\Microsoft\InputPersonalization",
+                "RestrictImplicitInkCollection",
+                1,
+            ),
+            set(
+                cu,
+                r"Software\Microsoft\InputPersonalization",
+                "RestrictImplicitTextCollection",
+                1,
+            ),
+        ],
+    ));
+    items.push(tweak(
+        "tweak:activity",
+        Category::Privacy,
+        "Activity history",
+        "Windows stops keeping and uploading a timeline of what you opened.",
+        vec![
+            set(lm, &format!(r"{POL}\System"), "EnableActivityFeed", 0),
+            set(lm, &format!(r"{POL}\System"), "PublishUserActivities", 0),
+            set(lm, &format!(r"{POL}\System"), "UploadUserActivities", 0),
+        ],
+    ));
+    items.push(tweak(
+        "tweak:copilot",
+        Category::Privacy,
+        "Copilot and Recall",
+        "Turned off by policy, not removed: one switch brings them back.",
+        vec![
+            set(
+                cu,
+                r"Software\Policies\Microsoft\Windows\WindowsCopilot",
+                "TurnOffWindowsCopilot",
+                1,
+            ),
+            set(
+                lm,
+                &format!(r"{POL}\WindowsCopilot"),
+                "TurnOffWindowsCopilot",
+                1,
+            ),
+            set(lm, &format!(r"{POL}\WindowsAI"), "DisableAIDataAnalysis", 1),
+        ],
+    ));
+    items.push(tweak(
+        "tweak:consumer",
+        Category::Windows,
+        "Apps Windows installs on its own",
+        "No more Candy Crush and friends appearing in Start after updates.",
+        vec![set(
+            lm,
+            &format!(r"{POL}\CloudContent"),
+            "DisableWindowsConsumerFeatures",
+            1,
+        )],
+    ));
+    items.push(tweak(
+        "tweak:startrecs",
+        Category::Windows,
+        "Ads in Start and on the lock screen",
+        "Start stops recommending apps, and the lock screen stops showing tips and promotions.",
+        vec![
+            set(
+                cu,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                "Start_IrisRecommendations",
+                0,
+            ),
+            set(
+                cu,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                "Start_AccountNotifications",
+                0,
+            ),
+            set(cu, CDM, "RotatingLockScreenOverlayEnabled", 0),
+            set(cu, CDM, "SubscribedContent-338387Enabled", 0),
+            set(
+                cu,
+                r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement",
+                "ScoobeSystemSettingEnabled",
+                0,
+            ),
+        ],
+    ));
+    items.push(tweak(
+        "tweak:widgets",
+        Category::Windows,
+        "Widgets and news",
+        "The news board on the taskbar goes away, and so does the process behind it.",
+        vec![set(
+            lm,
+            r"SOFTWARE\Policies\Microsoft\Dsh",
+            "AllowNewsAndInterests",
+            0,
+        )],
+    ));
+    items.push(tweak(
+        "tweak:endtask",
+        Category::Windows,
+        "End task on the taskbar",
+        "Right-click a stuck app on the taskbar and close it there. Adds a button; takes nothing away.",
+        vec![set(cu, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", "TaskbarEndTask", 1)],
+    ));
+    items.push(tweak(
+        "tweak:wpbt",
+        Category::Windows,
+        "Programs hidden in the firmware",
+        "Stops some PC makers' firmware from installing their software into Windows by itself.",
+        vec![set(
+            lm,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager",
+            "DisableWpbtExecution",
+            1,
+        )],
+    ));
+    items.push(tweak(
+        "tweak:coinstallers",
+        Category::Windows,
+        "Apps that come with plugged-in devices",
+        "A new mouse or headset no longer installs its maker's app on its own. Drivers still install.",
+        vec![set(lm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Device Installer", "DisableCoInstallers", 1)],
+    ));
+    items.push(tweak(
+        "tweak:delivery",
+        Category::Windows,
+        "Sharing updates with other PCs",
+        "Your upload stops being used to send Windows updates to strangers on the internet.",
+        vec![set(
+            lm,
+            &format!(r"{POL}\DeliveryOptimization"),
+            "DODownloadMode",
+            0,
+        )],
+    ));
+    items.push(tweak(
+        "tweak:gamemode",
+        Category::Gaming,
+        "Windows Game Mode",
+        "On: Windows gives the game priority and holds back updates while you play.",
+        vec![
+            set(cu, r"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1),
+            set(cu, r"Software\Microsoft\GameBar", "AllowAutoGameMode", 1),
+        ],
+    ));
+    items.push(tweak(
+        "tweak:visualfx",
+        Category::Gaming,
+        "Animations for speed",
+        "Windows drops fades and shadows for speed. Things look plainer; you can switch it back.",
+        vec![set(
+            cu,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects",
+            "VisualFXSetting",
+            2,
+        )],
+    ));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    Recommended,
+    Gaming,
+    Minimal,
+}
+
+/// The few changes nobody misses (WinUtil's Minimal, plus web search in Start).
+const MINIMAL: &[&str] = &[
+    "tweak:ads",
+    "tweak:consumer",
+    "tweak:websearch",
+    "tweak:endtask",
+    "tweak:wpbt",
+];
+/// Safe for everyone: privacy, ads, nags (WinUtil's Standard, minus its temp cleanup).
+const RECOMMENDED: &[&str] = &[
+    "tweak:telemetry",
+    "tweak:activity",
+    "tweak:copilot",
+    "tweak:startrecs",
+    "tweak:widgets",
+    "tweak:coinstallers",
+    "tweak:delivery",
+];
+/// Recommended plus what helps games.
+const GAMING: &[&str] = &[
+    "tweak:gamedvr",
+    "tweak:bgapps",
+    "tweak:gamemode",
+    "tweak:visualfx",
+];
+/// Changes how the PC looks or behaves, not only what it sends or shows.
+const ADVANCED: &[&str] = &["tweak:visualfx", "tweak:bgapps"];
+
+pub fn in_preset(id: &str, p: Preset) -> bool {
+    let minimal = MINIMAL.contains(&id);
+    let recommended = minimal || RECOMMENDED.contains(&id);
+    match p {
+        Preset::Minimal => minimal,
+        Preset::Recommended => recommended,
+        Preset::Gaming => recommended || GAMING.contains(&id),
+    }
+}
+
+/// Whether a preset switches an item off. Presets only add: they never switch anything back on,
+/// and they leave startup apps (their own page) and services (advanced) alone; the only items
+/// they take beyond the named tweaks are background updaters already marked recommended.
+pub fn preset_picks(item: &Item, p: Preset) -> bool {
+    in_preset(&item.id, p)
+        || (p != Preset::Minimal
+            && item.recommended
+            && item.category == Category::Tasks
+            // only updaters: a task can also be how a tool you rely on starts (G-Helper)
+            && item.title.to_ascii_lowercase().contains("update"))
+}
+
+/// A readable name for a task or entry: drops the user SID Windows glues into per-user task
+/// names and any {GUID}. "BraveSoftwareUpdateTaskUserS-1-5-21-1-2-3-1001Core" ->
+/// "BraveSoftwareUpdateTask Core".
+pub fn friendly(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while !rest.is_empty() {
+        if let Some(sid) = rest.strip_prefix("S-1-5-") {
+            let skip = sid
+                .find(|c: char| !(c.is_ascii_digit() || c == '-'))
+                .unwrap_or(sid.len());
+            if let Some(cut) = out.strip_suffix("User") {
+                out.truncate(cut.len());
+            }
+            out.push(' ');
+            rest = &sid[skip..];
+        } else if rest.starts_with('{')
+            && let Some(end) = rest.find('}')
+        {
+            rest = &rest[end + 1..];
+        } else {
+            let c = rest.chars().next().unwrap_or(' ');
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out.trim().trim_end_matches('_').trim().to_string()
+}
+
+/// What Apply would do: items to switch off and items to switch back on, given the wanted
+/// state per id (missing = leave as it is).
+pub fn plan<'a>(
+    items: &'a [Item],
+    want: &std::collections::HashMap<String, bool>,
+) -> (Vec<&'a Item>, Vec<&'a Item>) {
+    let changed = |i: &&Item| want.get(&i.id).is_some_and(|w| *w != i.optimized);
+    let off = items
+        .iter()
+        .filter(changed)
+        .filter(|i| !i.optimized)
+        .collect();
+    let on = items
+        .iter()
+        .filter(changed)
+        .filter(|i| i.optimized)
+        .collect();
+    (off, on)
+}
+
+/// Safe changes only change what Windows sends or shows; advanced ones change how it runs.
+pub fn is_advanced(item: &Item) -> bool {
+    matches!(item.category, Category::Services) || ADVANCED.contains(&item.id.as_str())
 }
 
 fn game_folders() -> Vec<String> {
@@ -858,5 +1158,89 @@ mod tests {
         };
         let back: Backup = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
         assert_eq!(back.changes[0].undo, b.changes[0].undo);
+    }
+
+    #[test]
+    fn presets_nest_minimal_recommended_gaming() {
+        for id in MINIMAL.iter().chain(RECOMMENDED).chain(GAMING) {
+            let m = in_preset(id, Preset::Minimal);
+            let r = in_preset(id, Preset::Recommended);
+            let g = in_preset(id, Preset::Gaming);
+            assert!(!m || r, "{id}: minimal but not recommended");
+            assert!(!r || g, "{id}: recommended but not gaming");
+        }
+        assert!(in_preset("tweak:gamedvr", Preset::Gaming));
+        assert!(!in_preset("tweak:gamedvr", Preset::Recommended));
+        assert!(
+            !in_preset("startup:x", Preset::Gaming),
+            "presets never touch startup apps"
+        );
+    }
+
+    fn item(id: &str, cat: Category, recommended: bool, optimized: bool) -> Item {
+        Item {
+            id: id.into(),
+            category: cat,
+            title: id.into(),
+            detail: String::new(),
+            recommended,
+            optimized,
+            kind: Kind::Dwords { sets: vec![] },
+        }
+    }
+
+    #[test]
+    fn presets_leave_startup_and_services_alone() {
+        let startup = item("startup:x", Category::Startup, true, false);
+        let service = item("svc:x", Category::Services, true, false);
+        let mut updater = item("task:x", Category::Tasks, true, false);
+        updater.title = "SomethingUpdate".into();
+        for p in [Preset::Minimal, Preset::Recommended, Preset::Gaming] {
+            assert!(!preset_picks(&startup, p));
+            assert!(!preset_picks(&service, p));
+        }
+        assert!(preset_picks(&updater, Preset::Recommended));
+        assert!(!preset_picks(&updater, Preset::Minimal));
+    }
+
+    #[test]
+    fn plan_only_lists_real_changes() {
+        let items = vec![
+            item("a", Category::Privacy, false, false),
+            item("b", Category::Privacy, false, true),
+            item("c", Category::Privacy, false, false),
+        ];
+        let want = std::collections::HashMap::from([
+            ("a".to_string(), true),  // off it goes
+            ("b".to_string(), false), // back on
+            ("c".to_string(), false), // already as wanted
+        ]);
+        let (off, on) = plan(&items, &want);
+        assert_eq!(off.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert_eq!(on.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["b"]);
+    }
+
+    #[test]
+    fn friendly_names_drop_sids_and_guids() {
+        assert_eq!(
+            friendly(
+                "BraveSoftwareUpdateTaskUserS-1-5-21-2190942408-3868893883-377279308-1001Core"
+            ),
+            "BraveSoftwareUpdateTask Core"
+        );
+        assert_eq!(
+            friendly(r"\NVIDIA App SelfUpdate_{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}"),
+            r"\NVIDIA App SelfUpdate"
+        );
+        assert_eq!(friendly("GHelper"), "GHelper");
+    }
+
+    #[test]
+    fn presets_only_take_updater_tasks() {
+        let ghelper = item("task:g", Category::Tasks, true, false);
+        let mut updater = item("task:u", Category::Tasks, true, false);
+        updater.title = "NvDriverUpdateCheckDaily".into();
+        assert!(!preset_picks(&ghelper, Preset::Gaming));
+        assert!(preset_picks(&updater, Preset::Recommended));
     }
 }

@@ -92,7 +92,7 @@ pub struct App {
     scanning: bool,
     debloat_busy: bool,
     backup: Backup,
-    filter_recommended: bool,
+    debloat: debloat::DebloatState,
     // settings page
     task_installed: Option<bool>,
     title_styled: bool,
@@ -192,7 +192,7 @@ impl App {
             scanning: false,
             debloat_busy: false,
             backup: Backup::load(),
-            filter_recommended: false,
+            debloat: debloat::DebloatState::default(),
             task_installed: None,
             title_styled: false,
         }
@@ -277,6 +277,7 @@ impl App {
                     self.scanning = false;
                 }
                 Msg::DebloatChanged(note) => {
+                    self.debloat.applied();
                     if let Some(n) = note {
                         self.toast(n);
                     }

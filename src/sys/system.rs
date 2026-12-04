@@ -289,6 +289,19 @@ pub fn fixed_drives() -> Vec<(String, u64, u64)> {
         .collect()
 }
 
+/// A System Restore point before a batch of tweaks. Windows allows one per 24 h by default and
+/// refuses when System Restore is off; both are reported as false, never as an error.
+pub fn restore_point(description: &str) -> bool {
+    let safe: String = description
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+        .collect();
+    powershell(&format!(
+        "Checkpoint-Computer -Description '{safe}' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop"
+    ))
+    .is_some_and(|o| o.status.success())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
