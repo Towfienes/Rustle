@@ -288,7 +288,8 @@ fn processes(app: &mut App, ui: &mut Ui, live: &Snapshot, st: Option<&Status>) {
         let mut y = area.top();
         for (row, h) in shown.iter().zip(&heights) {
             let id = ui.scope_id().with(("row", &row.name));
-            let ay = ui.ctx().animate_value_with_time(id, y, 0.28);
+            // only the place in the list glides; scrolling moves the table in one piece
+            let ay = glide(ui.ctx(), id, area.top(), y - area.top(), 0.28);
             let rect = Rect::from_min_size(pos2(area.left(), ay), vec2(cols.w, 38.0));
             process_row(app, ui, &cols, row, st, rect);
             y += h;

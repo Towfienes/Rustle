@@ -60,6 +60,7 @@ pub fn run() {
     let _ = command::take();
 
     let mut next = Instant::now();
+    let mut why = "the stop signal (Rustle --restore)";
     'outer: loop {
         let wait = next.saturating_duration_since(Instant::now()).as_millis() as u32;
         let r = unsafe { MsgWaitForMultipleObjects(2, handles.as_ptr(), 0, wait, QS_ALLINPUT) };
@@ -78,7 +79,10 @@ pub fn run() {
             for e in t.pump() {
                 match e {
                     TrayEvent::Open | TrayEvent::BalloonClicked => open_window(),
-                    TrayEvent::Restore => break 'outer,
+                    TrayEvent::Restore => {
+                        why = "Quit in the tray menu";
+                        break 'outer;
+                    }
                     TrayEvent::ToggleGame => {
                         let to = match session.mode() {
                             Mode::Game => Mode::Everyday,
@@ -121,4 +125,18 @@ pub fn run() {
     }
     drop(tray.take());
     session.restore();
+    log_exit(why);
+}
+
+/// One line per exit, so an unexpected stop can be traced later.
+fn log_exit(why: &str) {
+    use std::io::Write;
+    let path = crate::config::data_dir().join("watcher-exit.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{} stopped by {why}", crate::engine::status::unix_now());
+    }
 }

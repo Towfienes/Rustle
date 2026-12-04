@@ -631,3 +631,55 @@ pub fn elide(
     }
     ui.painter().layout_no_wrap("…".into(), font, color)
 }
+
+/// Slide something inside a list or map. Only its offset from `base` (the top of the list)
+/// animates, so scrolling or resizing moves everything together instead of dragging behind.
+pub fn glide(ctx: &egui::Context, id: egui::Id, base: f32, offset: f32, secs: f32) -> f32 {
+    base + ctx.animate_value_with_time(id, offset, secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run frames at the given times and bases; return what `glide` gave each frame.
+    fn frames(steps: &[(f64, f32, f32)]) -> Vec<f32> {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("row");
+        let mut got = Vec::new();
+        for &(t, base, offset) in steps {
+            let raw = egui::RawInput {
+                time: Some(t),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| got.push(glide(ui.ctx(), id, base, offset, 0.28)));
+            out.textures_delta.clear(); // no renderer in tests
+        }
+        got
+    }
+
+    #[test]
+    fn glide_follows_scroll_instantly() {
+        // the page scrolls up 40 px between frames; the row's place in the list is unchanged
+        let got = frames(&[
+            (0.0, 100.0, 40.0),
+            (0.016, 100.0, 40.0),
+            (0.032, 60.0, 40.0),
+        ]);
+        assert_eq!(got[2], 100.0, "row drags behind the scroll: {got:?}");
+    }
+
+    #[test]
+    fn glide_still_animates_a_move_in_the_list() {
+        let got = frames(&[
+            (0.0, 100.0, 0.0),
+            (0.016, 100.0, 0.0),
+            (0.05, 100.0, 38.0),
+            (0.12, 100.0, 38.0),
+        ]);
+        assert!(
+            got[3] > 100.0 && got[3] < 138.0,
+            "a reorder should glide: {got:?}"
+        );
+    }
+}
