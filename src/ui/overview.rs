@@ -250,27 +250,50 @@ fn processes(app: &mut App, ui: &mut Ui, live: &Snapshot, st: Option<&Status>) {
         let cols = Cols::new(w);
         header(app, ui, &cols);
 
-        let rows: Vec<&AppRow> = {
-            let mut v: Vec<&AppRow> = live
-                .apps
-                .iter()
-                .filter(|a| match app.filter {
-                    1 => a.kind == Kind::App,
-                    2 => a.kind == Kind::Agent,
-                    3 => a.kind == Kind::Game,
-                    4 => a.kind == Kind::Windows,
-                    _ => true,
-                })
-                .collect();
-            if app.sort_ram {
-                v.sort_by(|a, b| b.ram_mb.total_cmp(&a.ram_mb));
-            }
-            v
-        };
-        let total = rows.len();
-        for row in rows.into_iter().take(ROWS) {
-            process_row(app, ui, &cols, row, st);
+        let rows: Vec<&AppRow> = live
+            .apps
+            .iter()
+            .filter(|a| match app.filter {
+                1 => a.kind == Kind::App,
+                2 => a.kind == Kind::Agent,
+                3 => a.kind == Kind::Game,
+                4 => a.kind == Kind::Windows,
+                _ => true,
+            })
+            .collect();
+        // Calm order: rows keep their place while the pointer is over the table, and only
+        // swap when one clearly overtakes another. Swaps glide instead of jumping.
+        let frozen = app
+            .table_rect
+            .is_some_and(|r| ui.ctx().pointer_hover_pos().is_some_and(|p| r.contains(p)));
+        let items: Vec<(String, f64)> = rows
+            .iter()
+            .map(|r| {
+                let v = if app.sort_ram { r.ram_mb } else { r.cpu as f64 };
+                (r.name.clone(), v)
+            })
+            .collect();
+        let threshold = if app.sort_ram { 0.10 } else { 0.5 };
+        let order: Vec<String> = app.table_order.update(&items, threshold, frozen).to_vec();
+        let shown: Vec<&AppRow> = order
+            .iter()
+            .filter_map(|k| rows.iter().find(|r| &r.name == k).copied())
+            .take(ROWS)
+            .collect();
+
+        let heights: Vec<f32> = shown.iter().map(|r| row_height(app, r)).collect();
+        let total_h: f32 = heights.iter().sum();
+        let (area, _) = ui.allocate_exact_size(vec2(cols.w, total_h), Sense::hover());
+        app.table_rect = Some(area.expand2(vec2(0.0, 30.0)));
+        let mut y = area.top();
+        for (row, h) in shown.iter().zip(&heights) {
+            let id = ui.scope_id().with(("row", &row.name));
+            let ay = ui.ctx().animate_value_with_time(id, y, 0.28);
+            let rect = Rect::from_min_size(pos2(area.left(), ay), vec2(cols.w, 38.0));
+            process_row(app, ui, &cols, row, st, rect);
+            y += h;
         }
+        let total = rows.len();
         if total > ROWS {
             ui.add_space(6.0);
             ui.label(
@@ -359,9 +382,25 @@ fn header(app: &mut App, ui: &mut Ui, c: &Cols) {
     );
 }
 
-fn process_row(app: &mut App, ui: &mut Ui, c: &Cols, row: &AppRow, st: Option<&Status>) {
+fn row_height(app: &App, row: &AppRow) -> f32 {
+    if app.expanded.as_deref() != Some(row.name.as_str()) {
+        return 38.0;
+    }
+    let sub = row.procs.len().min(8) as f32 * 24.0;
+    let more = if row.procs.len() > 8 { 20.0 } else { 0.0 };
+    38.0 + sub + more + 6.0
+}
+
+fn process_row(
+    app: &mut App,
+    ui: &mut Ui,
+    c: &Cols,
+    row: &AppRow,
+    st: Option<&Status>,
+    rect: Rect,
+) {
     let open = app.expanded.as_deref() == Some(row.name.as_str());
-    let (rect, resp) = ui.allocate_exact_size(vec2(c.w, 38.0), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(("hit", &row.name)), Sense::click());
     let hovered = resp.hovered();
     if hovered || open {
         ui.painter()
@@ -374,23 +413,49 @@ fn process_row(app: &mut App, ui: &mut Ui, c: &Cols, row: &AppRow, st: Option<&S
         Kind::Windows => FAINT,
         Kind::App => REST,
     };
-    // name
-    let mut name_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_size(
-                rect.left_top() + vec2(10.0, 8.0),
-                vec2(c.status - 20.0, 22.0),
-            ))
-            .layout(Layout::left_to_right(Align::Center)),
+    // icon and name; the name makes room for the hover actions
+    let has_units = st.is_some_and(|s| s.units.iter().any(|u| u.process == row.name));
+    let actions_w = if hovered && has_units { 112.0 } else { 0.0 };
+    let icon_r = Rect::from_min_size(
+        pos2(rect.left() + 10.0, rect.center().y - 11.0),
+        vec2(22.0, 22.0),
     );
-    avatar(&mut name_ui, &row.display, tint);
-    name_ui.add(egui::Label::new(RichText::new(&row.display).size(13.5).color(TEXT)).truncate());
-    if row.procs.len() > 1 {
-        name_ui.label(
-            RichText::new(format!("{} processes", row.procs.len()))
-                .size(12.0)
-                .color(FAINT),
+    if let Some(tex) = app.icons.get(&row.name) {
+        egui::Image::from_texture(tex)
+            .fit_to_exact_size(vec2(20.0, 20.0))
+            .paint_at(ui, icon_r.shrink(1.0));
+    } else {
+        avatar_at(ui, icon_r, &row.display, tint);
+    }
+    let name_x = icon_r.right() + 10.0;
+    let name_w = (rect.left() + c.status - 14.0 - actions_w - name_x).max(20.0);
+    let name_g = elide(
+        ui,
+        &row.display,
+        FontId::new(13.5, FontFamily::Proportional),
+        name_w,
+        TEXT,
+    );
+    let used = name_g.size().x;
+    ui.painter().galley(
+        pos2(name_x, rect.center().y - name_g.size().y / 2.0),
+        name_g,
+        TEXT,
+    );
+    let count_x = name_x + used + 8.0;
+    if row.procs.len() > 1 && actions_w == 0.0 {
+        let room = rect.left() + c.status - 14.0 - count_x;
+        let g = elide(
+            ui,
+            &format!("{} processes", row.procs.len()),
+            FontId::new(12.0, FontFamily::Proportional),
+            room,
+            FAINT,
         );
+        if room > 30.0 {
+            ui.painter()
+                .galley(pos2(count_x, rect.center().y - g.size().y / 2.0), g, FAINT);
+        }
     }
     let p = ui.painter();
     let y = rect.center().y;
@@ -425,11 +490,10 @@ fn process_row(app: &mut App, ui: &mut Ui, c: &Cols, row: &AppRow, st: Option<&S
         ACCENT,
     );
 
-    // hover: actions replace the memory/GPU numbers' neighbourhood
-    let has_units = st.is_some_and(|s| s.units.iter().any(|u| u.process == row.name));
+    // hover: actions sit at the end of the name column, where the name made room
     if hovered && has_units {
         let phase = row_phase(row, st);
-        let mut x = rect.left() + c.status - 8.0;
+        let mut x = rect.left() + c.status - 10.0;
         let labels: &[&str] = match phase {
             Some(Phase::Working) => &["Rest", "Trim"],
             _ => &["Wake", "Trim"],
@@ -525,27 +589,28 @@ fn process_row(app: &mut App, ui: &mut Ui, c: &Cols, row: &AppRow, st: Option<&S
     });
 
     if open {
+        let mut y = rect.bottom();
         for p in row.procs.iter().take(8) {
-            let (r, _) = ui.allocate_exact_size(vec2(c.w, 24.0), Sense::hover());
-            let y = r.center().y;
+            let r = Rect::from_min_size(pos2(rect.left(), y), vec2(c.w, 24.0));
+            y += 24.0;
+            let cy = r.center().y;
             let painter = ui.painter();
-            let f = FontId::new(12.0, FontFamily::Monospace);
             painter.text(
-                pos2(r.left() + 44.0, y),
+                pos2(r.left() + 42.0, cy),
                 Align2::LEFT_CENTER,
                 format!("pid {}", p.pid),
-                f.clone(),
+                FontId::new(12.0, FontFamily::Monospace),
                 FAINT,
             );
             painter.text(
-                pos2(r.left() + c.cpu + 38.0, y),
+                pos2(r.left() + c.cpu + 38.0, cy),
                 Align2::RIGHT_CENTER,
                 format!("{:.1}%", p.cpu),
                 FontId::new(12.0, FontFamily::Proportional),
                 DIM,
             );
             painter.text(
-                pos2(r.left() + c.ram, y),
+                pos2(r.left() + c.ram, cy),
                 Align2::RIGHT_CENTER,
                 fmt_mb(p.ram_mb),
                 FontId::new(12.0, FontFamily::Proportional),
@@ -553,7 +618,7 @@ fn process_row(app: &mut App, ui: &mut Ui, c: &Cols, row: &AppRow, st: Option<&S
             );
             if p.gpu >= 0.5 {
                 painter.text(
-                    pos2(r.right() - 12.0, y),
+                    pos2(r.right() - 12.0, cy),
                     Align2::RIGHT_CENTER,
                     format!("{:.0}%", p.gpu),
                     FontId::new(12.0, FontFamily::Proportional),
@@ -562,13 +627,14 @@ fn process_row(app: &mut App, ui: &mut Ui, c: &Cols, row: &AppRow, st: Option<&S
             }
         }
         if row.procs.len() > 8 {
-            ui.label(
-                RichText::new(format!("      + {} more", row.procs.len() - 8))
-                    .size(11.5)
-                    .color(FAINT),
+            ui.painter().text(
+                pos2(rect.left() + 42.0, y + 10.0),
+                Align2::LEFT_CENTER,
+                format!("+ {} more", row.procs.len() - 8),
+                FontId::new(11.5, FontFamily::Proportional),
+                FAINT,
             );
         }
-        ui.add_space(4.0);
     }
 }
 

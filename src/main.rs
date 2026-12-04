@@ -78,12 +78,13 @@ fn main() {
         Mode::from_args(&args)
     };
 
-    if mode == Mode::Window && focus_existing_window() {
+    // Development: look at the UI without elevating (system changes will fail). It may run
+    // next to an installed, open Rustle, so it does not hand over to that window.
+    let no_elevate = std::env::var_os("RUSTLE_NO_ELEVATE").is_some();
+
+    if mode == Mode::Window && !no_elevate && focus_existing_window() {
         return;
     }
-
-    // Development: look at the UI without elevating (system changes will fail).
-    let no_elevate = std::env::var_os("RUSTLE_NO_ELEVATE").is_some();
 
     if !system::is_admin() && !no_elevate {
         // Elevated path without UAC: hand the mode to the scheduled task.

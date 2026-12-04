@@ -54,6 +54,8 @@ pub struct Snapshot {
     pub cpu_hist: Vec<f32>,
     pub ram_hist: Vec<f32>,
     pub gpu_hist: Vec<f32>,
+    /// Icons not sent before: (app key, 32x32 RGBA). Each app's icon is sent once.
+    pub new_icons: Vec<(String, Vec<u8>)>,
 }
 
 /// Processes that belong to Windows itself.
@@ -203,6 +205,9 @@ struct Sampler {
     ram_hist: VecDeque<f32>,
     gpu_hist: VecDeque<f32>,
     cores: usize,
+    /// Smoothed CPU per app, so the numbers and the order do not flicker.
+    cpu_ema: HashMap<String, f32>,
+    icons_sent: std::collections::HashSet<String>,
 }
 
 impl Sampler {
@@ -218,6 +223,8 @@ impl Sampler {
             ram_hist: VecDeque::with_capacity(LIVE_POINTS),
             gpu_hist: VecDeque::with_capacity(LIVE_POINTS),
             cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            cpu_ema: HashMap::new(),
+            icons_sent: Default::default(),
         }
     }
 
@@ -291,9 +298,25 @@ impl Sampler {
         }
         self.prev = next;
         let mut apps: Vec<AppRow> = groups.into_values().collect();
+        let mut ema = HashMap::with_capacity(apps.len());
+        let mut new_icons = Vec::new();
         for a in &mut apps {
             a.procs.sort_by(|x, y| y.ram_mb.total_cmp(&x.ram_mb));
+            let prev = self.cpu_ema.get(&a.name).copied().unwrap_or(a.cpu);
+            a.cpu = prev + (a.cpu - prev) * 0.45;
+            ema.insert(a.name.clone(), a.cpu);
+            if self.icons_sent.insert(a.name.clone()) {
+                let icon = a
+                    .procs
+                    .iter()
+                    .find_map(|p| self.paths.get(&p.pid).cloned().flatten())
+                    .and_then(|path| crate::sys::icons::exe_icon(&path));
+                if let Some(px) = icon {
+                    new_icons.push((a.name.clone(), px));
+                }
+            }
         }
+        self.cpu_ema = ema;
         apps.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.ram_mb.total_cmp(&a.ram_mb)));
 
         let mem = memory::info();
@@ -319,6 +342,7 @@ impl Sampler {
             cpu_hist: self.cpu_hist.iter().copied().collect(),
             ram_hist: self.ram_hist.iter().copied().collect(),
             gpu_hist: self.gpu_hist.iter().copied().collect(),
+            new_icons,
         }
     }
 }
@@ -334,11 +358,12 @@ fn push(q: &mut VecDeque<f32>, v: f32) {
 pub fn start(tx: Sender<super::Msg>, ctx: eframe::egui::Context) {
     std::thread::spawn(move || {
         let mut s = Sampler::new();
-        // the first CPU numbers need a baseline
-        s.sample();
+        // the first CPU numbers need a baseline; its icons still go to the window
+        let mut icons = s.sample().new_icons;
         std::thread::sleep(Duration::from_millis(700));
         loop {
-            let snap = s.sample();
+            let mut snap = s.sample();
+            snap.new_icons.append(&mut icons);
             if tx.send(super::Msg::Live(Box::new(snap))).is_err() {
                 break;
             }
