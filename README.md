@@ -1,22 +1,23 @@
 <p align="center">
-  <img src="docs/logo.png" width="96" height="96" alt="Rustle logo: a teal crescent on a navy tile">
+  <img src="docs/logo.png" width="96" height="96" alt="Rustle logo: three stacked bars on a copper tile">
 </p>
 
 <h1 align="center">Rustle</h1>
 
 <p align="center"><b>Idle apps rest. Your game gets the RAM.</b><br>
-A gaming mode for Windows that rests the apps you are not using, instead of killing the work you left open.</p>
+A quiet system companion for Windows: it rests the apps you are not using instead of killing the work
+you left open, and turns into a game mode by itself the moment a game starts.</p>
 
 <p align="center">
   <a href="https://github.com/Towfienes/Rustle/actions/workflows/ci.yml"><img src="https://github.com/Towfienes/Rustle/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/Towfienes/Rustle/releases/latest"><img src="https://img.shields.io/github/v/release/Towfienes/Rustle?color=6ee7d6&label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0f1b38" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/written%20in-Rust-0f1b38" alt="Written in Rust">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f1b38" alt="MIT license"></a>
+  <a href="https://github.com/Towfienes/Rustle/releases/latest"><img src="https://img.shields.io/github/v/release/Towfienes/Rustle?color=e58a60&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1c1a1e" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/written%20in-Rust-1c1a1e" alt="Written in Rust">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1c1a1e" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshot-gaming.png" width="760" alt="Rustle's gaming mode page: free memory, workers resting or working, and an activity log">
+  <img src="docs/screenshot-overview.png" width="760" alt="Rustle's Overview: live CPU, memory and GPU, and a process table grouped by app">
 </p>
 
 ## Why
@@ -33,34 +34,42 @@ again, everything returns to normal.
 
 ## Features
 
-- **One-click gaming mode.** Closes the background apps on your list, pauses Search indexing,
-  SysMain and the print spooler, switches to the High performance power plan, keeps the PC awake,
-  gives your games High priority, and clears the standby cache.
+- **Always on, zero setup.** Rustle starts with Windows and watches from the tray, using about 2 MB
+  of private memory. The window opens on demand; closing it frees its memory.
+- **Game mode turns itself on.** When a game from Steam, Epic, Riot, Xbox, Roblox, GOG, EA or Ubisoft
+  starts, or an app fills the screen for a while, Rustle closes the background apps on your list,
+  pauses Search indexing, SysMain and the print spooler, switches to the High performance power plan,
+  keeps the PC awake and gives the game High priority. Two minutes after the game closes, everything
+  comes back. The tray icon turns amber while it is on, and you can switch it by hand any time.
+- **Three rest levels.** *Light* lowers an idle app's priority and keeps its memory (instant to switch
+  back). *Balanced*, the everyday default, also trims apps that stay idle for 10 minutes. *Deep*, the
+  game default, trims as soon as an app rests and clears Windows' standby cache.
 - **Work-aware resting.** Every AI agent session (Claude Code, Codex, Gemini, OpenCode, agy), Orca,
   each browser and each editor is watched on its own, together with its child processes. A build or
   test running underneath (cargo, npm, vitest, msbuild...) keeps it busy.
-- **Trim only under pressure.** Resting costs nothing. Real trimming starts only when free memory drops
-  below a floor you choose (3 GB by default), longest-idle first.
+- **Sleeping browser tabs.** One switch turns on Chrome's Memory Saver, Edge's sleeping tabs and
+  Brave's, through the browsers' own policy settings. No extension. Off removes it again.
+- **A Task Manager that doesn't lag.** Overview shows live CPU, memory and GPU with history, and every
+  process grouped by app, with rest, wake, trim and end task one click away.
+- **See where RAM goes.** Memory shows tiles sized by RAM and coloured by what Rustle is doing with
+  each app. Tiles keep their place until a change is over 15%, so the map does not jump.
+- **Numbers that are real.** "Freed today" is measured as the change in system free memory after each
+  trim, not a sum of guesses. History is kept for 90 days.
 - **Idle language servers go home.** Resting agent sessions can close their tsserver and other language
   servers, which often hold 300 MB or more each. They restart by themselves the next time they are needed.
-- **Whitelists.** Games, never-touch apps, apps to close, and the MAX list, all editable in the app,
-  with a picker for apps that are running right now.
 - **Debloat tab.** Scans *your* PC for startup entries, updater tasks, auto-start services, Game Bar
   background recording and Windows suggestions. Every switch can be flipped back, and every change is
   recorded with its previous value.
-- **Light.** In gaming mode Rustle is a tray icon and a watcher using about 2 MB of private memory.
-  The window opens on demand and closes itself once gaming mode is running.
-- **Asks for admin once.** The first elevated run registers a scheduled task, so later launches skip
-  the UAC prompt. You can remove it in Settings.
-- **Restores everything.** Ending gaming mode restarts the paused services, brings back your power plan,
-  returns every process to its original priority and reopens the apps that were closed. The changes are
-  saved as they happen, so even a crash or a reboot can be undone.
+- **Restores everything.** Every system change is saved before it is made, so quitting Rustle, a crash
+  or a reboot can always be undone.
+
+Coming next: a block map of your disk (v0.3), and Clean, Startup and a deeper Debloat (v0.4).
 
 ## Install
 
 1. Download `Rustle.exe` from the [latest release](https://github.com/Towfienes/Rustle/releases/latest).
 2. Put it somewhere permanent, for example `%LOCALAPPDATA%\Programs\Rustle\`.
-3. Run it and accept the Windows prompt once.
+3. Run it and accept the Windows prompt once. From then on it starts with Windows by itself.
 
 The executable is not code-signed, so Windows SmartScreen may warn on first launch.
 Choose **More info → Run anyway**, or build it yourself.
@@ -71,7 +80,7 @@ Choose **More info → Run anyway**, or build it yourself.
 | --- | --- | --- |
 | **Working** | In front, running a build or test, or using CPU | Nothing. Full speed. |
 | **Resting** | Quiet for its idle time (3 min for agents and editors, 2 min for browsers) | Below-normal priority, efficiency mode, low memory priority. Memory stays in RAM. |
-| **Trimmed** | Resting, and free RAM is below the floor | Its pages move out of RAM, longest-idle unit first, one every 15 s, after a cheap standby-cache purge. |
+| **Trimmed** | Balanced: idle 10 min. Deep: as soon as it rests. Any level: free RAM below the floor | Its pages move out of RAM, longest-idle unit first, one every 15 s. |
 
 A unit wakes up the instant it is focused or busy again.
 
@@ -83,9 +92,9 @@ sits around 0.5 to 8 ms/s with an occasional redraw spike; one that is thinking 
 
 ## Screenshots
 
-| Lists | Debloat |
+| Memory | Settings |
 | --- | --- |
-| <img src="docs/screenshot-lists.png" alt="Lists page with games, never-touch and close lists"> | <img src="docs/screenshot-debloat.png" alt="Debloat page with startup apps and recommended switches"> |
+| <img src="docs/screenshot-memory.png" alt="Memory page: a RAM bar with the floor marked and tiles sized by RAM"> | <img src="docs/screenshot-settings.png" alt="Settings page with rest levels and game mode"> |
 
 ## Build from source
 
@@ -104,11 +113,11 @@ Command-line roles of the same executable:
 | Command | Does |
 | --- | --- |
 | `Rustle.exe` | Opens the window |
-| `Rustle.exe --watch` | Starts gaming mode in the tray |
-| `Rustle.exe --restore` | Ends gaming mode and restores everything |
+| `Rustle.exe --watch` | Starts the background watcher in the tray |
+| `Rustle.exe --restore` | Stops the watcher and puts everything back |
 
 For UI work, `RUSTLE_NO_ELEVATE=1` opens the window without admin rights (system changes will fail),
-and `RUSTLE_PAGE=lists|debloat|settings` opens a specific page.
+and `RUSTLE_PAGE=memory|debloat|settings|lists` opens a specific page.
 
 ### Project layout
 
@@ -116,21 +125,28 @@ and `RUSTLE_PAGE=lists|debloat|settings` opens a specific page.
 src/
   main.rs          roles, elevation, scheduled-task hand-off
   config.rs        settings and whitelists (TOML)
-  art.rs           the crescent mark, drawn in code (also used by build.rs for the .ico)
-  watcher.rs       gaming mode: tray, tick loop, stop event
+  art.rs           the mark, drawn in code (also used by build.rs for the .ico)
+  watcher.rs       background process: tray, tick loop, commands, stop event
   debloat.rs       scan, apply and undo
   engine/
     units.rs       groups the process tree into worker units        (pure, tested)
-    brain.rs       rest / wake / trim policy                         (pure, tested)
+    brain.rs       rest / wake / trim policy and rest levels         (pure, tested)
+    games.rs       game detection and game mode on/off               (pure, tested)
+    history.rs     freed memory, rests and game sessions over time   (pure, tested)
+    treemap.rs     squarified treemap and stable tile order          (pure, tested)
+    command.rs     requests from the window to the watcher
     session.rs     applies the policy to the system
     status.rs      files shared between the watcher and the window
   sys/
     ffi.rs         hand-written Win32 bindings
     process.rs     snapshots, CPU, priority, efficiency mode, trimming
     memory.rs      free RAM, privileges, standby purge
-    system.rs      elevation, services, power plans, sleep
+    system.rs      elevation, tasks, services, power plans, drives
+    browsers.rs    tab sleep through browser policies, with backup
+    gpu.rs         GPU load from performance counters (window only)
     tray.rs        notification-area icon, menu and balloons
-  ui/              egui window: theme, gaming mode, lists, debloat, settings
+  ui/              egui window: theme, overview, memory, debloat, settings, lists
+assets/fonts/      Inter (SIL Open Font License)
 ```
 
 ## Files
@@ -138,22 +154,29 @@ src/
 Everything Rustle writes lives in `%APPDATA%\Rustle\`:
 
 - `config.toml`: your settings and lists
-- `session.json`: what the current gaming mode changed (deleted on restore)
+- `session.json`: what Rustle changed right now (deleted on restore)
 - `status.json`: live state for the window
+- `history.json`: freed memory, rests and game sessions, 90 days
+- `tab-sleep-backup.json`: browser policy values from before tab sleep was turned on
+- `commands\`: requests from the window, picked up by the watcher at once
 - `debloat-backup.json`: every debloat change with its previous value
 
 ## Uninstall
 
-1. End gaming mode, then **Debloat → Undo all** if you want every debloat change reverted.
-2. **Settings → Skip the UAC prompt** off, which removes the scheduled task.
-3. Delete `Rustle.exe` and `%APPDATA%\Rustle\`.
+1. **Settings → Browser tabs** off, then **Debloat → Undo all** if you want every change reverted.
+2. **Settings → Start with Windows** and **Skip the UAC prompt** off, which remove both scheduled tasks.
+3. Right-click the tray icon, **Quit Rustle (put everything back)**.
+4. Delete `Rustle.exe` and `%APPDATA%\Rustle\`.
 
 ## FAQ
 
 **Does it close my agents?** No. Only the MAX boost does, and it asks first.
 
-**Will switching back to a trimmed app be slow?** A second or two while Windows pages it back in.
-Resting apps are not trimmed until memory actually runs short.
+**Will switching back to a trimmed app be slow?** About a second while Windows pages it back in.
+On the Light level nothing is trimmed until memory actually runs short.
+
+**Why does my browser say "Managed by your organization"?** That is how browsers show policies, and
+tab sleep is one. Turn tab sleep off in Settings and the message goes away.
 
 **Does it turn off Windows Defender?** No. The Debloat tab can add your game folders to Defender's
 exclusions, so scans do not slow down game loading. Protection stays on.
@@ -162,4 +185,5 @@ exclusions, so scans do not slow down game loading. Protection stays on.
 
 ## License
 
-[MIT](LICENSE). Made by **Lamng**.
+[MIT](LICENSE). Inter is © The Inter Project Authors, under the SIL Open Font License
+(`assets/fonts/Inter-LICENSE.txt`). Made by **Lamng**.

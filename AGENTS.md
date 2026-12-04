@@ -1,8 +1,8 @@
 # Rustle: notes for agents
 
-Windows gaming mode in Rust. Rests idle worker apps (AI agents, Orca, browsers, editors) instead of
-killing them; trims memory only when free RAM drops below a floor. One exe, three roles:
-`Rustle.exe` (egui window), `--watch` (tray watcher, ~2 MB private), `--restore`.
+Windows system companion in Rust. Rests idle worker apps (AI agents, Orca, browsers, editors) instead of
+killing them, and switches to game mode by itself when a game starts. One exe, three roles:
+`Rustle.exe` (egui window), `--watch` (always-on tray watcher, ~2 MB private), `--restore`.
 
 ## Build and check
 - Toolchain: Rust stable, MSVC target (`x86_64-pc-windows-msvc`). `cargo` lives in `%USERPROFILE%\.cargo\bin`;
@@ -12,15 +12,25 @@ killing them; trims memory only when free RAM drops below a floor. One exe, thre
 - `cargo build --release` fails while a Rustle process holds the exe: run `Rustle.exe --restore` first.
 
 ## Layout
-See README "Project layout". Pure, unit-tested logic lives in `src/engine/units.rs` and `src/engine/brain.rs`;
-keep Win32 calls out of them. Win32 bindings are hand-written in `src/sys/ffi.rs` (no `windows` crate).
+See README "Project layout". Pure, unit-tested logic lives in `src/engine/{units,brain,games,history,treemap}.rs`;
+keep Win32 calls out of them. Spec Kit: constitution in `.specify/memory/`, specs in `specs/`. Win32 bindings are hand-written in `src/sys/ffi.rs` (no `windows` crate).
 egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate source before using egui APIs.
 
 ## Decisions (keep unless the user changes them)
 - Busy = CPU cycles (`QueryProcessCycleTime`) averaged over 30 s; default 10 ms/s for the session root,
   100 ms/s for the whole tree. Tick-based CPU time (15.6 ms steps) made idle apps look busy.
-- Resting = BelowNormal priority + EcoQoS + low memory priority; memory stays. Trim only below
-  `free_ram_floor_gb` (3 GB), longest-idle unit first. Focus or activity wakes a unit instantly.
+- Resting = BelowNormal priority + EcoQoS + low memory priority. Rest levels: Light (memory stays;
+  trim only below `free_ram_floor_gb`), Balanced (everyday default: also trims after `trim_after_secs`,
+  600), Deep (game default: trims at rest, purges standby). Focus or activity wakes a unit instantly.
+- The watcher always runs (sign-in task "Rustle Watch"). Modes: Everyday and Game. Game mode turns on
+  when a detected game has been in front (lists, launcher library folders, or a fullscreen window
+  without a title bar: maximized windows are not fullscreen), and off `game_gone_prompt_secs` (120)
+  after the last game closes. The window talks to the watcher through `engine::command` files + event.
+- "Freed" numbers are measured as the change in system free RAM after a trim or purge, never summed
+  per process. The window samples processes/GPU only while open (`ui/monitor.rs`); pdh stays out of
+  the watcher.
+- Tab sleep writes HKCU browser policies (Chrome/Edge/Brave) after backing up the old values; unverified
+  whether Chrome honours them on a non-domain PC (check chrome://policy).
 - Idle agents' language servers (tsserver etc.) may be killed: verified they restart on next use.
 - Never disable Windows Defender (Tamper Protection); only folder exclusions via the Debloat tab.
 - Elevation once: a scheduled task "Rustle" (highest privileges) must point at the running exe
@@ -28,11 +38,13 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 - Every system change is recorded first (`session.json`, `debloat-backup.json`) so restore survives crashes.
 - No network code. No telemetry.
 - Named Lullaram before 0.1.0; `config::data_dir` moves `%APPDATA%\Lullaram` to `Rustle` once.
-- Brand: navy + teal crescent (`src/art.rs`) is temporary; a new look (directions A-D in Figma) lands in v0.5.
-  README is English only; "Made by Lamng" appears in the README footer.
+- Brand "Patina" (Figma page "Rustle v2"): graphite surfaces, copper = working/primary, verdigris =
+  resting, amber = game, Inter embedded (OFL). Mark: three bars on a copper tile (amber in game mode),
+  drawn in `src/art.rs`. README is English only; "Made by Lamng" appears in the README footer.
 
 ## Dev tricks
-- `RUSTLE_NO_ELEVATE=1` opens the window without admin; `RUSTLE_PAGE=lists|debloat|settings` opens a page.
+- `RUSTLE_NO_ELEVATE=1` opens the window (or `--watch`) without admin;
+  `RUSTLE_PAGE=memory|debloat|settings|lists` opens a page.
 - Live state for debugging: `%APPDATA%\Rustle\status.json` (units, phases, log). Config: `config.toml` there;
   a saved config overrides new defaults, so check it after changing a default.
 - Screenshots for docs/: capture the window with `PrintWindow` (works when it is behind other windows).

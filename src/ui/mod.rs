@@ -1,37 +1,49 @@
-//! The window. Opened on demand; closing it frees its memory while gaming mode
-//! keeps running in the tray.
+//! The window. Opened on demand; closing it frees its memory while the watcher keeps
+//! running in the tray.
 mod debloat;
 mod lists;
-mod play;
+mod memory;
+pub mod monitor;
+mod overview;
 mod settings;
 pub mod theme;
 
 use crate::config::Config;
 use crate::debloat::{Backup, Item};
+use crate::engine::brain::RestLevel;
+use crate::engine::command::{self, Command};
+use crate::engine::games::Mode;
+use crate::engine::history::History;
 use crate::engine::status::Status;
-use eframe::egui::{self, Margin, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, vec2};
+use eframe::egui::{
+    self, Align2, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui,
+    pos2, vec2,
+};
+use monitor::Snapshot;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use theme::*;
 
 pub const WINDOW_TITLE: &str = "Rustle";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
-    Play,
-    Lists,
+    Overview,
+    Memory,
+    Disk,
+    Clean,
+    Startup,
     Debloat,
     Settings,
+    Lists,
 }
 
 /// Results from work done off the UI thread.
 pub enum Msg {
-    Busy(Vec<String>),
+    Live(Box<Snapshot>),
     Scan(Vec<Item>),
-    Toast(String),
     /// A debloat change finished; optional message for the user.
     DebloatChanged(Option<String>),
-    Restored,
 }
 
 pub struct App {
@@ -39,16 +51,22 @@ pub struct App {
     cfg: Config,
     status: Option<Status>,
     status_at: Instant,
-    mem: crate::sys::memory::MemInfo,
-    busy: Option<Vec<String>>,
-    busy_at: Option<Instant>,
-    starting: Option<Instant>,
-    stopping: bool,
-    confirm_max: bool,
+    history: History,
+    live: Option<Snapshot>,
     toast: Option<(String, Instant)>,
     logo: Option<TextureHandle>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+    mode_menu: bool,
+    // overview
+    range: usize,
+    filter: usize,
+    sort_ram: bool,
+    expanded: Option<String>,
+    confirm_end: Option<monitor::AppRow>,
+    // memory
+    mem_order: crate::engine::treemap::StableOrder,
+    mem_selected: Option<String>,
     // lists page
     running_names: Vec<String>,
     new_entry: std::collections::HashMap<usize, String>,
@@ -60,7 +78,6 @@ pub struct App {
     filter_recommended: bool,
     // settings page
     task_installed: Option<bool>,
-    close_at: Option<Instant>,
     title_styled: bool,
 }
 
@@ -69,8 +86,8 @@ pub fn run() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(WINDOW_TITLE)
-            .with_inner_size([1000.0, 680.0])
-            .with_min_inner_size([840.0, 560.0])
+            .with_inner_size([1240.0, 780.0])
+            .with_min_inner_size([980.0, 620.0])
             .with_icon(egui::IconData {
                 rgba: icon,
                 width: 64,
@@ -83,35 +100,62 @@ pub fn run() {
         options,
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(App::new()))
+            let app = App::new();
+            monitor::start(app.tx.clone(), cc.egui_ctx.clone());
+            Ok(Box::new(app))
         }),
     );
+}
+
+/// The watcher should always be running; start it if it is not.
+fn ensure_watcher(cfg: &Config) {
+    if !crate::watcher::is_running() {
+        let _ = std::process::Command::new(crate::sys::system::exe_path())
+            .arg("--watch")
+            .spawn();
+    }
+    if crate::sys::system::is_admin()
+        && cfg.start_with_windows
+        && !crate::sys::system::autostart_matches_exe()
+    {
+        std::thread::spawn(crate::sys::system::install_autostart);
+    }
 }
 
 impl App {
     fn new() -> App {
         let (tx, rx) = channel();
+        let cfg = Config::load();
+        if std::env::var_os("RUSTLE_NO_ELEVATE").is_none() {
+            let c = cfg.clone();
+            std::thread::spawn(move || ensure_watcher(&c));
+        }
         App {
-            // RUSTLE_PAGE=lists|debloat|settings opens on that page (handy for screenshots).
+            // RUSTLE_PAGE=memory|debloat|settings|lists opens on that page (handy for screenshots).
             page: match std::env::var("RUSTLE_PAGE").unwrap_or_default().as_str() {
+                "memory" => Page::Memory,
                 "lists" => Page::Lists,
                 "debloat" => Page::Debloat,
                 "settings" => Page::Settings,
-                _ => Page::Play,
+                _ => Page::Overview,
             },
-            cfg: Config::load(),
+            cfg,
             status: Status::load(),
             status_at: Instant::now(),
-            mem: crate::sys::memory::info(),
-            busy: None,
-            busy_at: None,
-            starting: None,
-            stopping: false,
-            confirm_max: false,
+            history: History::load(),
+            live: None,
             toast: None,
             logo: None,
             tx,
             rx,
+            mode_menu: false,
+            range: 0,
+            filter: 0,
+            sort_ram: false,
+            expanded: None,
+            confirm_end: None,
+            mem_order: Default::default(),
+            mem_selected: None,
             running_names: Vec::new(),
             new_entry: Default::default(),
             items: None,
@@ -120,17 +164,25 @@ impl App {
             backup: Backup::load(),
             filter_recommended: false,
             task_installed: None,
-            close_at: None,
             title_styled: false,
         }
     }
 
-    pub fn gaming_on(&self) -> bool {
-        self.status.as_ref().is_some_and(|s| s.is_live())
+    pub fn live_status(&self) -> Option<&Status> {
+        self.status.as_ref().filter(|s| s.is_live())
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), Instant::now()));
+    }
+
+    /// Ask the watcher to do something; tell the user if it is not running.
+    pub fn send(&mut self, cmd: Command) {
+        if !command::send(&cmd) {
+            self.toast("Rustle's background watcher is not running. Reopen Rustle to start it.");
+        }
+        // read the result soon
+        self.status_at = Instant::now() - Duration::from_millis(700);
     }
 
     /// Run `job` on a thread; its message lands back here and wakes the UI.
@@ -146,21 +198,19 @@ impl App {
     pub fn save_cfg(&mut self) {
         if let Err(e) = self.cfg.save() {
             self.toast(format!("Could not save settings: {e}"));
+        } else {
+            command::send(&Command::Reload);
         }
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Busy(b) => {
-                    self.busy = Some(b);
-                    self.busy_at = Some(Instant::now());
-                }
+                Msg::Live(s) => self.live = Some(*s),
                 Msg::Scan(items) => {
                     self.items = Some(items);
                     self.scanning = false;
                 }
-                Msg::Toast(t) => self.toast(t),
                 Msg::DebloatChanged(note) => {
                     if let Some(n) = note {
                         self.toast(n);
@@ -170,34 +220,20 @@ impl App {
                     self.scanning = true;
                     self.spawn(ctx, || Msg::Scan(crate::debloat::scan()));
                 }
-                Msg::Restored => {
-                    self.stopping = false;
-                    self.status = Status::load();
-                    self.toast("Gaming mode off. Everything is back the way it was.");
-                }
             }
         }
         if self.status_at.elapsed() >= Duration::from_millis(1000) {
             self.status_at = Instant::now();
             self.status = Status::load();
-            self.mem = crate::sys::memory::info();
-            if self.gaming_on() && self.starting.take().is_some() {
-                // Gaming mode is up: close the window so it gives its memory back too.
-                self.close_at = Some(Instant::now() + Duration::from_millis(2500));
-                self.toast("Gaming mode is on. Rustle moves to the tray.");
-            }
-            if self.stopping && !self.gaming_on() && !crate::watcher::is_running() {
-                self.stopping = false;
-            }
         }
-        // a quiet once-per-second refresh is enough; input repaints immediately
+        // a quiet once-per-second refresh is enough; input and new samples repaint at once
         ctx.request_repaint_after(Duration::from_millis(1000));
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(22.0);
         ui.horizontal(|ui| {
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             let logo = self
                 .logo
                 .get_or_insert_with(|| {
@@ -209,126 +245,432 @@ impl App {
                     )
                 })
                 .clone();
-            ui.add(egui::Image::from_texture(&logo).fit_to_exact_size(vec2(38.0, 38.0)));
-            ui.vertical(|ui| {
-                ui.add_space(1.0);
-                ui.label(RichText::new("Rustle").size(19.0).family(semibold()));
-                ui.label(
-                    RichText::new("Idle apps rest quietly")
-                        .size(11.5)
-                        .color(FAINT),
-                );
-            });
-        });
-        ui.add_space(26.0);
-        for (page, label, hint) in [
-            (Page::Play, "Gaming mode", "Start, watch, restore"),
-            (Page::Lists, "Lists", "Games, workers, protected"),
-            (Page::Debloat, "Debloat", "Startup, updaters, nags"),
-            (Page::Settings, "Settings", "Thresholds and behaviour"),
-        ] {
-            if nav_item(ui, label, hint, self.page == page).clicked() && self.page != page {
-                self.page = page;
-            }
+            ui.add(egui::Image::from_texture(&logo).fit_to_exact_size(vec2(28.0, 28.0)));
             ui.add_space(4.0);
-        }
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.add_space(18.0);
-            ui.label(
-                RichText::new(format!("v{}  ·  made by Lamng", env!("CARGO_PKG_VERSION")))
-                    .size(11.0)
-                    .color(FAINT),
-            );
-            ui.add_space(6.0);
-            if self.gaming_on() {
-                pill(ui, "Gaming mode on", ACCENT);
-            } else {
-                pill(ui, "Gaming mode off", DIM);
-            }
+            ui.label(RichText::new("Rustle").size(17.0).family(semibold()));
         });
+        ui.add_space(20.0);
+        self.mode_card(ui);
+        ui.add_space(22.0);
+
+        group_label(ui, "Monitor");
+        let ram = self
+            .live
+            .as_ref()
+            .map(|l| format!("{:.1} GB", l.ram_used_gb))
+            .unwrap_or_default();
+        let cpu = self
+            .live
+            .as_ref()
+            .map(|l| format!("{:.0}%", l.cpu))
+            .unwrap_or_default();
+        self.nav(ui, Page::Overview, Icon::Grid, "Overview", &cpu);
+        self.nav(ui, Page::Memory, Icon::Chip, "Memory", &ram);
+        self.nav(ui, Page::Disk, Icon::Disk, "Disk", "soon");
+        ui.add_space(14.0);
+        group_label(ui, "Optimize");
+        self.nav(ui, Page::Clean, Icon::Sparkle, "Clean", "soon");
+        self.nav(ui, Page::Startup, Icon::Power, "Startup", "soon");
+        self.nav(ui, Page::Debloat, Icon::Shield, "Debloat", "");
+
+        // Settings and the freed card sit at the bottom: settings row 38, gap 10, card ~96, margin 16
+        ui.add_space((ui.available_height() - 160.0).max(12.0));
+        let settings_on = matches!(self.page, Page::Settings | Page::Lists);
+        if nav_item(ui, Icon::Sliders, "Settings", "", settings_on).clicked() {
+            self.page = Page::Settings;
+        }
+        ui.add_space(10.0);
+        self.freed_card(ui);
+    }
+
+    fn nav(&mut self, ui: &mut Ui, page: Page, icon: Icon, label: &str, trail: &str) {
+        if nav_item(ui, icon, label, trail, self.page == page).clicked() {
+            self.page = page;
+        }
+        ui.add_space(2.0);
+    }
+
+    /// The one place that says which mode Rustle is in. Click to change it.
+    fn mode_card(&mut self, ui: &mut Ui) {
+        let st = self.live_status().cloned();
+        let game = st.as_ref().is_some_and(|s| s.mode == Mode::Game);
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
+        let color = if game { GAME } else { REST };
+        let hover = resp.hovered() || self.mode_menu;
+        ui.painter().rect(
+            rect,
+            12.0,
+            mix(SIDEBAR, color, if hover { 0.12 } else { 0.08 }),
+            Stroke::new(1.0, mix(SIDEBAR, color, 0.30)),
+            StrokeKind::Inside,
+        );
+        let p = ui.painter();
+        draw_icon(
+            p,
+            pos2(rect.left() + 22.0, rect.top() + 20.0),
+            15.0,
+            if game { Icon::Pad } else { Icon::Moon },
+            color,
+        );
+        let (head, sub) = match &st {
+            None => (
+                "Starting".to_string(),
+                "the watcher is waking up".to_string(),
+            ),
+            Some(s) if game => {
+                let name = s
+                    .games
+                    .iter()
+                    .max_by(|a, b| a.ram_mb.total_cmp(&b.ram_mb))
+                    .map(|g| monitor::display_name(&g.name))
+                    .unwrap_or_else(|| "on".into());
+                let mins = crate::engine::status::unix_now().saturating_sub(s.game_since) / 60;
+                let resting = s
+                    .units
+                    .iter()
+                    .filter(|u| u.phase != Some(crate::engine::brain::Phase::Working))
+                    .count();
+                (
+                    format!("Game · {name}"),
+                    format!("{} · {mins} min · {resting} resting", s.level.label()),
+                )
+            }
+            Some(s) => (
+                "Everyday".into(),
+                format!("{} · watching {} apps", s.level.label(), s.units.len()),
+            ),
+        };
+        p.text(
+            pos2(rect.left() + 38.0, rect.top() + 12.0),
+            Align2::LEFT_TOP,
+            head,
+            FontId::new(14.0, semibold()),
+            color,
+        );
+        p.text(
+            pos2(rect.left() + 38.0, rect.top() + 32.0),
+            Align2::LEFT_TOP,
+            sub,
+            FontId::new(12.0, egui::FontFamily::Proportional),
+            DIM,
+        );
+        if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.mode_menu = !self.mode_menu;
+        }
+        if self.mode_menu {
+            self.mode_popup(ui.ctx(), rect, st.as_ref());
+        }
+    }
+
+    fn mode_popup(&mut self, ctx: &egui::Context, anchor: Rect, st: Option<&Status>) {
+        let game = st.is_some_and(|s| s.mode == Mode::Game);
+        let level = st.map(|s| s.level).unwrap_or_default();
+        let area = egui::Area::new(egui::Id::unique("mode-menu"))
+            .fixed_pos(anchor.left_bottom() + vec2(0.0, 6.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(SURFACE_HI)
+                    .stroke(Stroke::new(1.0, BORDER_HI))
+                    .corner_radius(12)
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(anchor.width() + 40.0);
+                        eyebrow(ui, "Mode");
+                        if menu_row(
+                            ui,
+                            "Everyday",
+                            "Idle apps rest, the rest of you works",
+                            !game,
+                        ) {
+                            self.send(Command::SetMode(Mode::Everyday));
+                            self.mode_menu = false;
+                        }
+                        if menu_row(ui, "Game mode", "Starts by itself when a game opens", game) {
+                            self.send(Command::SetMode(Mode::Game));
+                            self.mode_menu = false;
+                        }
+                        ui.add_space(6.0);
+                        eyebrow(ui, "Rest level");
+                        for (l, hint) in [
+                            (
+                                RestLevel::Light,
+                                "Lower priority, keep memory: instant wake",
+                            ),
+                            (RestLevel::Balanced, "Trim apps idle 10 min: wake in ~1 s"),
+                            (RestLevel::Deep, "Trim right away, clear cache: most RAM"),
+                        ] {
+                            if menu_row(ui, l.label(), hint, level == l) {
+                                self.send(Command::SetLevel(l));
+                                self.mode_menu = false;
+                            }
+                        }
+                    });
+            });
+        // click anywhere else closes it
+        if ctx.input(|i| i.pointer.any_click())
+            && !area.response.contains_pointer()
+            && !ctx
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|p| anchor.contains(p))
+        {
+            self.mode_menu = false;
+        }
+    }
+
+    fn freed_card(&mut self, ui: &mut Ui) {
+        let today = self.live_status().map(|s| s.freed_today_mb).unwrap_or(0.0);
+        if self.status_at.elapsed() < Duration::from_millis(50) {
+            self.history = History::load();
+        }
+        egui::Frame::new()
+            .fill(SURFACE)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(12)
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                {
+                    eyebrow(ui, "Freed today");
+                    ui.horizontal(|ui| {
+                        let (v, u) = if today >= 1024.0 {
+                            (format!("{:.1}", today / 1024.0), "GB")
+                        } else {
+                            (format!("{today:.0}"), "MB")
+                        };
+                        big_number(ui, &v, u, 26.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
+                            let days: Vec<f64> = self
+                                .history
+                                .days
+                                .iter()
+                                .rev()
+                                .take(7)
+                                .map(|d| d.freed_mb)
+                                .collect();
+                            bars(ui, &days);
+                        });
+                    });
+                }
+            });
     }
 }
 
-fn nav_item(ui: &mut Ui, label: &str, hint: &str, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
+fn group_label(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        eyebrow(ui, text);
+    });
+    ui.add_space(4.0);
+}
+
+/// Last seven days of freed memory, newest on the right.
+fn bars(ui: &mut Ui, newest_first: &[f64]) {
+    let (rect, _) = ui.allocate_exact_size(vec2(52.0, 26.0), Sense::hover());
+    let max = newest_first.iter().copied().fold(1.0, f64::max);
+    for i in 0..7 {
+        let v = newest_first.get(i).copied().unwrap_or(0.0);
+        let h = (v / max) as f32 * rect.height();
+        let x = rect.right() - 3.0 - i as f32 * 7.5;
+        let r = Rect::from_min_max(
+            pos2(x - 3.0, rect.bottom() - h.max(2.0)),
+            pos2(x, rect.bottom()),
+        );
+        let c = if i == 0 { ACCENT } else { BORDER_HI };
+        ui.painter().rect_filled(r, 1.0, c);
+    }
+}
+
+fn menu_row(ui: &mut Ui, label: &str, hint: &str, on: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 8.0, BORDER);
+    }
+    let p = ui.painter();
+    let dot = pos2(rect.left() + 14.0, rect.center().y);
+    if on {
+        p.circle_filled(dot, 4.0, ACCENT);
+    } else {
+        p.circle_stroke(dot, 4.0, Stroke::new(1.2, FAINT));
+    }
+    p.text(
+        pos2(rect.left() + 28.0, rect.top() + 6.0),
+        Align2::LEFT_TOP,
+        label,
+        FontId::new(13.5, medium()),
+        TEXT,
+    );
+    p.text(
+        pos2(rect.left() + 28.0, rect.top() + 24.0),
+        Align2::LEFT_TOP,
+        hint,
+        FontId::new(11.5, egui::FontFamily::Proportional),
+        FAINT,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+fn nav_item(ui: &mut Ui, icon: Icon, label: &str, trail: &str, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
     if ui.is_rect_visible(rect) {
-        let hover = resp.hovered();
-        if selected || hover {
+        let t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id, selected || resp.hovered(), 0.12);
+        if t > 0.0 {
             let fill = if selected { SURFACE_HI } else { SURFACE };
-            ui.painter()
-                .rect(rect, 10.0, fill, Stroke::NONE, StrokeKind::Inside);
+            ui.painter().rect(
+                rect,
+                10.0,
+                mix(SIDEBAR, fill, t),
+                Stroke::NONE,
+                StrokeKind::Inside,
+            );
         }
-        if selected {
-            let bar = egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 13.0), vec2(3.0, 24.0));
-            ui.painter().rect_filled(bar, 2.0, ACCENT);
-        }
-        let x = rect.left() + 16.0;
-        ui.painter().text(
-            egui::pos2(x, rect.top() + 9.0),
-            egui::Align2::LEFT_TOP,
+        let c = if selected { TEXT } else { DIM };
+        let p = ui.painter();
+        draw_icon(
+            p,
+            pos2(rect.left() + 22.0, rect.center().y),
+            15.0,
+            icon,
+            if selected { ACCENT } else { DIM },
+        );
+        p.text(
+            pos2(rect.left() + 42.0, rect.center().y),
+            Align2::LEFT_CENTER,
             label,
-            egui::FontId::new(14.5, semibold()),
-            if selected {
-                TEXT
-            } else {
-                TEXT.gamma_multiply(0.85)
-            },
+            FontId::new(
+                14.0,
+                if selected {
+                    medium()
+                } else {
+                    egui::FontFamily::Proportional
+                },
+            ),
+            c,
         );
-        ui.painter().text(
-            egui::pos2(x, rect.top() + 28.0),
-            egui::Align2::LEFT_TOP,
-            hint,
-            egui::FontId::new(11.5, egui::FontFamily::Proportional),
-            FAINT,
-        );
+        if !trail.is_empty() {
+            p.text(
+                pos2(rect.right() - 12.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                trail,
+                FontId::new(12.0, egui::FontFamily::Proportional),
+                FAINT,
+            );
+        }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Honest stand-in for the pages that land in later versions.
+fn coming(ui: &mut Ui, title: &str, version: &str, what: &str) {
+    page_title(ui, title, None);
+    ui.add_space(18.0);
+    card(ui, |ui| {
+        ui.add_space(30.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(format!("Coming in {version}"))
+                    .size(18.0)
+                    .family(semibold()),
+            );
+            ui.add_space(4.0);
+            ui.label(dim(what));
+        });
+        ui.add_space(30.0);
+    });
+}
+
+/// Page heading with an optional status chip after it.
+pub fn page_title(ui: &mut Ui, title: &str, chip: Option<(&str, egui::Color32)>) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(title)
+                .size(28.0)
+                .family(semibold())
+                .extra_letter_spacing(-1.0),
+        );
+        if let Some((text, color)) = chip {
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.add_space(9.0);
+                pill(ui, text, color);
+            });
+        }
+    });
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if !self.title_styled {
-            self.title_styled =
-                crate::sys::system::style_title_bar(WINDOW_TITLE, (11, 20, 44), (230, 236, 247));
+            self.title_styled = crate::sys::system::style_title_bar(
+                WINDOW_TITLE,
+                (0x15, 0x13, 0x16),
+                (0xF2, 0xEC, 0xE6),
+            );
         }
         self.poll(&ctx);
 
         egui::Panel::left("nav")
             .resizable(false)
-            .exact_size(232.0)
+            .exact_size(248.0)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin {
-                left: 14,
-                right: 14,
-                top: 0,
-                bottom: 0,
-            }))
+            .frame(
+                egui::Frame::new()
+                    .fill(SIDEBAR)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .inner_margin(Margin {
+                        left: 16,
+                        right: 16,
+                        top: 0,
+                        bottom: 0,
+                    }),
+            )
             .show(ui, |ui| self.sidebar(ui));
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(Margin {
-                left: 30,
-                right: 30,
+                left: 32,
+                right: 32,
                 top: 26,
-                bottom: 18,
+                bottom: 20,
             }))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.page {
-                        Page::Play => play::show(self, ui),
-                        Page::Lists => lists::show(self, ui),
+                        Page::Overview => overview::show(self, ui),
+                        Page::Memory => memory::show(self, ui),
+                        Page::Disk => coming(
+                            ui,
+                            "Disk",
+                            "v0.3",
+                            "A block map of your drive: big folders first, open one to see inside.",
+                        ),
+                        Page::Clean => coming(
+                            ui,
+                            "Clean",
+                            "v0.4",
+                            "Safe junk in one click; your own files only when you tick them.",
+                        ),
+                        Page::Startup => coming(
+                            ui,
+                            "Startup",
+                            "v0.4",
+                            "See what slows your boot and drag it onto the sleep shelf.",
+                        ),
                         Page::Debloat => debloat::show(self, ui),
-                        Page::Settings => settings::show(self, ui),
+                        Page::Settings | Page::Lists => settings::show(self, ui),
                     });
             });
 
-        if self.close_at.is_some_and(|t| Instant::now() >= t) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        if self.confirm_max {
-            play::max_modal(self, &ctx);
+        if self.confirm_end.is_some() {
+            overview::end_task_modal(self, &ctx);
         }
         self.show_toast(&ctx);
     }
@@ -344,12 +686,12 @@ impl App {
             return;
         }
         egui::Area::new(egui::Id::unique("rustle-toast"))
-            .anchor(egui::Align2::CENTER_BOTTOM, vec2(116.0, -24.0))
+            .anchor(Align2::CENTER_BOTTOM, vec2(124.0, -24.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(SURFACE_HI)
-                    .stroke(Stroke::new(1.0, ACCENT_DEEP))
+                    .stroke(Stroke::new(1.0, BORDER_HI))
                     .corner_radius(12)
                     .inner_margin(Margin::symmetric(16, 10))
                     .show(ui, |ui| ui.label(RichText::new(text.as_str()).color(TEXT)));

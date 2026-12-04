@@ -1,0 +1,390 @@
+//! What the window shows live: processes grouped by app, CPU, RAM and GPU. Sampled on its
+//! own thread every 2 s while the window is open; closing the window ends the thread.
+use crate::config::{Config, any_matches};
+use crate::sys::{gpu::GpuSampler, memory, process, system};
+use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+pub const PERIOD: Duration = Duration::from_secs(2);
+/// 15 minutes of 2 s points.
+pub const LIVE_POINTS: usize = 450;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    App,
+    Agent,
+    Game,
+    Windows,
+}
+
+#[derive(Clone, Debug)]
+pub struct Proc {
+    pub pid: u32,
+    pub cpu: f32,
+    pub ram_mb: f64,
+    pub gpu: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct AppRow {
+    /// Normalized exe name ("chrome"): the group key.
+    pub name: String,
+    pub display: String,
+    pub kind: Kind,
+    /// Percent of the whole CPU (all cores), like Task Manager.
+    pub cpu: f32,
+    pub ram_mb: f64,
+    pub gpu: f32,
+    pub procs: Vec<Proc>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub cpu: f32,
+    pub cores: usize,
+    pub ram_used_gb: f64,
+    pub ram_total_gb: f64,
+    pub cache_gb: f64,
+    pub compressed_gb: f64,
+    pub gpu: Option<f32>,
+    pub apps: Vec<AppRow>,
+    pub process_count: usize,
+    /// Live history, oldest first.
+    pub cpu_hist: Vec<f32>,
+    pub ram_hist: Vec<f32>,
+    pub gpu_hist: Vec<f32>,
+}
+
+/// Processes that belong to Windows itself.
+const WINDOWS_PROCS: &[&str] = &[
+    "system",
+    "registry",
+    "memory compression",
+    "memcompression",
+    "secure system",
+    "idle",
+    "smss",
+    "csrss",
+    "wininit",
+    "winlogon",
+    "services",
+    "lsass",
+    "lsaiso",
+    "svchost",
+    "dwm",
+    "fontdrvhost",
+    "explorer",
+    "sihost",
+    "taskhostw",
+    "ctfmon",
+    "searchhost",
+    "searchindexer",
+    "startmenuexperiencehost",
+    "shellexperiencehost",
+    "runtimebroker",
+    "textinputhost",
+    "spoolsv",
+    "audiodg",
+    "wmiprvse",
+    "dllhost",
+    "conhost",
+    "msmpeng",
+    "nissrv",
+    "securityhealthservice",
+    "securityhealthsystray",
+    "smartscreen",
+    "lockapp",
+    "systemsettings",
+    "applicationframehost",
+    "widgets",
+    "widgetservice",
+    "phoneexperiencehost",
+    "msedgewebview2",
+    "useroobebroker",
+    "wudfhost",
+    "dashost",
+    "unsecapp",
+    "sgrmbroker",
+    "mpdefendercoreservice",
+];
+
+/// Exe names people do not recognise, and what to call them.
+const FRIENDLY: &[(&str, &str)] = &[
+    ("chrome", "Google Chrome"),
+    ("msedge", "Microsoft Edge"),
+    ("brave", "Brave"),
+    ("firefox", "Firefox"),
+    ("code", "Visual Studio Code"),
+    ("claude", "Claude Code"),
+    ("codex", "Codex"),
+    ("opencode", "OpenCode"),
+    ("orca", "Orca"),
+    ("discord", "Discord"),
+    ("zalo", "Zalo"),
+    ("telegram", "Telegram"),
+    ("spotify", "Spotify"),
+    ("steam", "Steam"),
+    ("steamwebhelper", "Steam"),
+    ("robloxplayerbeta", "Roblox"),
+    ("windowsterminal", "Windows Terminal"),
+    ("explorer", "File Explorer"),
+    ("msmpeng", "Microsoft Defender"),
+    ("memcompression", "Memory Compression"),
+    ("memory compression", "Memory Compression"),
+    ("svchost", "Service Host"),
+    ("dwm", "Desktop Window Manager"),
+    ("node", "Node.js"),
+    ("rustle", "Rustle"),
+    ("onedrive", "OneDrive"),
+    ("teams", "Microsoft Teams"),
+    ("ms-teams", "Microsoft Teams"),
+    ("winword", "Word"),
+    ("excel", "Excel"),
+    ("powerpnt", "PowerPoint"),
+    ("notion", "Notion"),
+    ("obs64", "OBS Studio"),
+    ("system", "System"),
+];
+
+/// Helpers that should count toward the app they serve.
+fn group_name(name: &str) -> &str {
+    match name {
+        "steamwebhelper" => "steam",
+        "memory compression" => "memcompression",
+        _ => name,
+    }
+}
+
+pub fn display_name(name: &str) -> String {
+    if let Some((_, d)) = FRIENDLY.iter().find(|(n, _)| *n == name) {
+        return d.to_string();
+    }
+    let mut c = name.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+pub fn is_windows(name: &str) -> bool {
+    WINDOWS_PROCS.contains(&name)
+}
+
+fn kind_of(name: &str, path: Option<&str>, cfg: &Config) -> Kind {
+    let agent = cfg
+        .workers
+        .iter()
+        .any(|g| g.name.to_ascii_lowercase().contains("agent") && any_matches(&g.processes, name));
+    if crate::engine::games::classify(name, path, false, &cfg.games, &cfg.not_games).is_some() {
+        Kind::Game
+    } else if agent {
+        Kind::Agent
+    } else if is_windows(name)
+        || path.is_some_and(|p| {
+            let p = p.to_ascii_lowercase();
+            p.starts_with(r"c:\windows\")
+        })
+    {
+        Kind::Windows
+    } else {
+        Kind::App
+    }
+}
+
+struct Sampler {
+    cfg: Config,
+    gpu: Option<GpuSampler>,
+    prev: HashMap<u32, (u64, u64)>, // pid -> (cpu 100ns, created)
+    prev_sys: (u64, u64),
+    prev_at: Instant,
+    paths: HashMap<u32, Option<String>>,
+    cpu_hist: VecDeque<f32>,
+    ram_hist: VecDeque<f32>,
+    gpu_hist: VecDeque<f32>,
+    cores: usize,
+}
+
+impl Sampler {
+    fn new() -> Sampler {
+        Sampler {
+            cfg: Config::load(),
+            gpu: GpuSampler::new(),
+            prev: HashMap::new(),
+            prev_sys: system::cpu_times_total(),
+            prev_at: Instant::now(),
+            paths: HashMap::new(),
+            cpu_hist: VecDeque::with_capacity(LIVE_POINTS),
+            ram_hist: VecDeque::with_capacity(LIVE_POINTS),
+            gpu_hist: VecDeque::with_capacity(LIVE_POINTS),
+            cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        }
+    }
+
+    fn sample(&mut self) -> Snapshot {
+        let elapsed_100ns = (self.prev_at.elapsed().as_secs_f64() * 1e7).max(1.0);
+        self.prev_at = Instant::now();
+
+        let (idle, total) = system::cpu_times_total();
+        let (pi, pt) = self.prev_sys;
+        self.prev_sys = (idle, total);
+        let dt = total.saturating_sub(pt);
+        let cpu = if dt == 0 {
+            0.0
+        } else {
+            (100.0 * (1.0 - idle.saturating_sub(pi) as f64 / dt as f64)).clamp(0.0, 100.0) as f32
+        };
+
+        let gpu = self.gpu.as_mut().map(|g| g.sample());
+        let procs = process::snapshot();
+        self.paths
+            .retain(|pid, _| procs.iter().any(|p| p.pid == *pid));
+        let mut next = HashMap::with_capacity(procs.len());
+        let mut groups: HashMap<String, AppRow> = HashMap::new();
+        let mut compressed = 0.0;
+        for p in &procs {
+            if p.pid == 0 {
+                continue;
+            }
+            let ram_mb = process::working_set(p.pid) as f64 / (1024.0 * 1024.0);
+            let mut pcpu = 0.0;
+            if let Some((c, created)) = process::cpu_times(p.pid) {
+                if let Some((pc, pcreated)) = self.prev.get(&p.pid)
+                    && *pcreated == created
+                {
+                    pcpu = (c.saturating_sub(*pc) as f64 / elapsed_100ns / self.cores as f64
+                        * 100.0) as f32;
+                }
+                next.insert(p.pid, (c, created));
+            }
+            let pgpu = gpu
+                .as_ref()
+                .and_then(|g| g.by_pid.get(&p.pid).copied())
+                .unwrap_or(0.0);
+            let key = group_name(&p.name).to_string();
+            if key == "memcompression" {
+                compressed += ram_mb / 1024.0;
+            }
+            let path = self
+                .paths
+                .entry(p.pid)
+                .or_insert_with(|| process::image_path(p.pid))
+                .clone();
+            let row = groups.entry(key.clone()).or_insert_with(|| AppRow {
+                display: display_name(&key),
+                kind: kind_of(&key, path.as_deref(), &self.cfg),
+                name: key,
+                cpu: 0.0,
+                ram_mb: 0.0,
+                gpu: 0.0,
+                procs: Vec::new(),
+            });
+            row.cpu += pcpu;
+            row.ram_mb += ram_mb;
+            row.gpu = row.gpu.max(pgpu);
+            row.procs.push(Proc {
+                pid: p.pid,
+                cpu: pcpu,
+                ram_mb,
+                gpu: pgpu,
+            });
+        }
+        self.prev = next;
+        let mut apps: Vec<AppRow> = groups.into_values().collect();
+        for a in &mut apps {
+            a.procs.sort_by(|x, y| y.ram_mb.total_cmp(&x.ram_mb));
+        }
+        apps.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.ram_mb.total_cmp(&a.ram_mb)));
+
+        let mem = memory::info();
+        let used = mem.total_gb - mem.free_gb;
+        push(&mut self.cpu_hist, cpu);
+        push(
+            &mut self.ram_hist,
+            (used / mem.total_gb.max(0.1) * 100.0) as f32,
+        );
+        if let Some(g) = &gpu {
+            push(&mut self.gpu_hist, g.total);
+        }
+        Snapshot {
+            cpu,
+            cores: self.cores,
+            ram_used_gb: used,
+            ram_total_gb: mem.total_gb,
+            cache_gb: memory::cache_gb(),
+            compressed_gb: compressed,
+            gpu: gpu.map(|g| g.total),
+            process_count: procs.len(),
+            apps,
+            cpu_hist: self.cpu_hist.iter().copied().collect(),
+            ram_hist: self.ram_hist.iter().copied().collect(),
+            gpu_hist: self.gpu_hist.iter().copied().collect(),
+        }
+    }
+}
+
+fn push(q: &mut VecDeque<f32>, v: f32) {
+    if q.len() == LIVE_POINTS {
+        q.pop_front();
+    }
+    q.push_back(v);
+}
+
+/// Start sampling; the thread ends as soon as the window drops its receiver.
+pub fn start(tx: Sender<super::Msg>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let mut s = Sampler::new();
+        // the first CPU numbers need a baseline
+        s.sample();
+        std::thread::sleep(Duration::from_millis(700));
+        loop {
+            let snap = s.sample();
+            if tx.send(super::Msg::Live(Box::new(snap))).is_err() {
+                break;
+            }
+            ctx.request_repaint();
+            std::thread::sleep(PERIOD);
+        }
+    });
+}
+
+/// End a process tree the user picked. Windows and protected processes are refused.
+pub fn end_task(row: &AppRow, cfg: &Config) -> Result<usize, String> {
+    if row.kind == Kind::Windows || any_matches(&cfg.never_touch, &row.name) {
+        return Err(format!("{} is protected.", row.display));
+    }
+    let me = std::process::id();
+    let n = row
+        .procs
+        .iter()
+        .filter(|p| p.pid != me && process::kill(p.pid))
+        .count();
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_read_well() {
+        assert_eq!(display_name("chrome"), "Google Chrome");
+        assert_eq!(display_name("figma"), "Figma");
+        assert_eq!(group_name("steamwebhelper"), "steam");
+    }
+
+    #[test]
+    fn kinds() {
+        let cfg = Config::default();
+        assert_eq!(kind_of("svchost", None, &cfg), Kind::Windows);
+        assert_eq!(kind_of("claude", None, &cfg), Kind::Agent);
+        assert_eq!(
+            kind_of("hades", Some(r"D:\steamapps\common\Hades\Hades.exe"), &cfg),
+            Kind::Game
+        );
+        assert_eq!(
+            kind_of("figma", Some(r"C:\Users\x\Figma.exe"), &cfg),
+            Kind::App
+        );
+    }
+}

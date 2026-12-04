@@ -108,6 +108,28 @@ pub fn install_task() -> bool {
     powershell(&script).is_some_and(|o| o.status.success())
 }
 
+/// Starts the watcher at sign-in, elevated, so Rustle runs with zero setup.
+pub const WATCH_TASK_NAME: &str = "Rustle Watch";
+
+pub fn autostart_matches_exe() -> bool {
+    let Some(out) = run("schtasks.exe", &["/Query", "/TN", WATCH_TASK_NAME, "/XML"]) else {
+        return false;
+    };
+    out.status.success() && task_xml_runs(&String::from_utf8_lossy(&out.stdout), &exe_path())
+}
+
+pub fn install_autostart() -> bool {
+    let exe = exe_path().replace('\'', "''");
+    let script = format!(
+        "$a = New-ScheduledTaskAction -Execute '{exe}' -Argument '--watch';         $t = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name);          $t.Delay = 'PT20S';          $p = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest;          $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew;          Register-ScheduledTask -TaskName '{WATCH_TASK_NAME}' -Action $a -Trigger $t -Principal $p -Settings $s -Description 'Starts the Rustle watcher when you sign in.' -Force | Out-Null"
+    );
+    powershell(&script).is_some_and(|o| o.status.success())
+}
+
+pub fn remove_autostart() -> bool {
+    run_ok("schtasks.exe", &["/Delete", "/TN", WATCH_TASK_NAME, "/F"])
+}
+
 pub fn remove_task() -> bool {
     run_ok("schtasks.exe", &["/Delete", "/TN", TASK_NAME, "/F"])
 }
@@ -119,6 +141,25 @@ pub fn run_task() -> bool {
 /// Start a program as the signed-in user rather than as admin, by asking Explorer to open it.
 pub fn launch_unelevated(path: &str) {
     let _ = Command::new("explorer.exe").arg(path).spawn();
+}
+
+/// Today's local date as YYYY-MM-DD.
+pub fn local_date() -> String {
+    let mut t = SYSTEMTIME::default();
+    unsafe { GetLocalTime(&mut t) };
+    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+}
+
+/// (idle, total) CPU time since boot in 100 ns units; diff two samples for system CPU %.
+pub fn cpu_times_total() -> (u64, u64) {
+    let (mut i, mut k, mut u) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    unsafe { GetSystemTimes(&mut i, &mut k, &mut u) };
+    // kernel time already includes idle time
+    (i.as_u64(), k.as_u64() + u.as_u64())
 }
 
 /// Nominal CPU clock, to turn cycle counts into milliseconds.
@@ -227,6 +268,25 @@ pub fn style_title_bar(title: &str, rgb: (u8, u8, u8), text: (u8, u8, u8)) -> bo
         DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, (&fg as *const u32).cast(), 4);
         true
     }
+}
+
+/// Fixed drives: (letter like "C:", free bytes, total bytes).
+pub fn fixed_drives() -> Vec<(String, u64, u64)> {
+    const DRIVE_FIXED: u32 = 3;
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| mask & (1 << i) != 0)
+        .filter_map(|i| {
+            let root = format!("{}:\\", (b'A' + i) as char);
+            let w = wide(&root);
+            if unsafe { GetDriveTypeW(w.as_ptr()) } != DRIVE_FIXED {
+                return None;
+            }
+            let (mut free, mut total, mut tfree) = (0u64, 0u64, 0u64);
+            let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, &mut tfree) };
+            (ok != 0 && total > 0).then(|| (root[..2].to_string(), tfree, total))
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -6,8 +6,11 @@
 //!   ~30 s. Busy units are never touched.
 //! * quiet for `idle_secs` in a row -> Rest: below-normal priority, EcoQoS, low memory
 //!   priority. Pages stay in RAM, so switching back is instant.
-//! * Trim (push pages out of RAM) only while free RAM is under the floor, longest-idle
-//!   unit first, one per cooldown, after first trying the cheap standby purge.
+//! * Trim (push pages out of RAM), longest-idle unit first, one per cooldown:
+//!   - Light: only while free RAM is under the floor.
+//!   - Balanced: also once a unit has rested for `trim_after` seconds (default 10 min).
+//!   - Deep: as soon as a unit rests. Deep (and game mode) may also clear the standby
+//!     cache while under the floor, at most once per `PURGE_COOLDOWN`.
 //! * Any sign of activity -> Wake: everything back the way it was.
 //!
 //! Why an average: measured on a real machine, an idle Claude Code session still
@@ -22,6 +25,25 @@ pub enum Phase {
     Working,
     Resting,
     Trimmed,
+}
+
+/// How hard Rustle works to hand memory back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RestLevel {
+    Light,
+    #[default]
+    Balanced,
+    Deep,
+}
+
+impl RestLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            RestLevel::Light => "Light",
+            RestLevel::Balanced => "Balanced",
+            RestLevel::Deep => "Deep",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -69,12 +91,15 @@ pub struct Brain {
     pub tracks: HashMap<UnitKey, Track>,
     pub busy_cpu: f64,
     pub floor_gb: f64,
+    pub level: RestLevel,
+    /// Balanced trims a unit after it has been quiet this long.
+    pub trim_after: u64,
     last_purge: Option<u64>,
     last_trim: Option<u64>,
 }
 
 /// Seconds between standby purges and between unit trims.
-pub const PURGE_COOLDOWN: u64 = 60;
+pub const PURGE_COOLDOWN: u64 = 300;
 pub const TRIM_COOLDOWN: u64 = 15;
 /// The tree may hum (MCP servers, helpers) far more than the root before it counts.
 pub const TREE_FACTOR: f64 = 10.0;
@@ -87,6 +112,8 @@ impl Brain {
             tracks: HashMap::new(),
             busy_cpu,
             floor_gb,
+            level: RestLevel::Balanced,
+            trim_after: 600,
             last_purge: None,
             last_trim: None,
         }
@@ -129,34 +156,55 @@ impl Brain {
             }
         }
 
-        if free_gb < self.floor_gb {
-            let purge_ready = self
-                .last_purge
-                .is_none_or(|t| now.saturating_sub(t) >= PURGE_COOLDOWN);
-            let trim_ready = self
-                .last_trim
-                .is_none_or(|t| now.saturating_sub(t) >= TRIM_COOLDOWN);
-            if purge_ready {
-                self.last_purge = Some(now);
-                actions.push(Action::PurgeStandby);
-            } else if trim_ready {
-                // longest idle first
-                let victim = self
-                    .tracks
-                    .iter()
-                    .filter(|(_, t)| t.phase == Phase::Resting)
-                    .min_by_key(|(k, t)| (t.last_active, **k))
-                    .map(|(k, _)| *k);
-                if let Some(k) = victim {
-                    if let Some(t) = self.tracks.get_mut(&k) {
-                        t.phase = Phase::Trimmed;
+        let pressure = free_gb < self.floor_gb;
+        let purge_ready = self
+            .last_purge
+            .is_none_or(|t| now.saturating_sub(t) >= PURGE_COOLDOWN);
+        if pressure && self.level == RestLevel::Deep && purge_ready {
+            // the cheap fix first: dropping file cache costs no app anything
+            self.last_purge = Some(now);
+            actions.push(Action::PurgeStandby);
+            return actions;
+        }
+        let trim_ready = self
+            .last_trim
+            .is_none_or(|t| now.saturating_sub(t) >= TRIM_COOLDOWN);
+        if trim_ready {
+            let (level, trim_after) = (self.level, self.trim_after);
+            let due = |t: &Track| {
+                pressure
+                    || match level {
+                        RestLevel::Light => false,
+                        RestLevel::Balanced => now.saturating_sub(t.last_active) >= trim_after,
+                        RestLevel::Deep => true,
                     }
-                    self.last_trim = Some(now);
-                    actions.push(Action::Trim(k));
+            };
+            // longest idle first
+            let victim = self
+                .tracks
+                .iter()
+                .filter(|(_, t)| t.phase == Phase::Resting && due(t))
+                .min_by_key(|(k, t)| (t.last_active, **k))
+                .map(|(k, _)| *k);
+            if let Some(k) = victim {
+                if let Some(t) = self.tracks.get_mut(&k) {
+                    t.phase = Phase::Trimmed;
                 }
+                self.last_trim = Some(now);
+                actions.push(Action::Trim(k));
             }
         }
         actions
+    }
+
+    /// The user asked for this from a tile or the process table.
+    pub fn force(&mut self, key: UnitKey, phase: Phase, now: u64) {
+        if let Some(t) = self.tracks.get_mut(&key) {
+            t.phase = phase;
+            if phase == Phase::Working {
+                t.last_active = now;
+            }
+        }
     }
 
     pub fn phase(&self, key: &UnitKey) -> Phase {
@@ -292,9 +340,16 @@ mod tests {
         assert_eq!(acts, vec![(180, Action::Rest(key(1)))]);
     }
 
-    #[test]
-    fn trims_only_under_pressure_longest_idle_first_after_a_purge() {
+    fn light() -> Brain {
         let mut b = Brain::new(BUSY, 3.0);
+        b.level = RestLevel::Light;
+        b
+    }
+
+    #[test]
+    fn deep_purges_first_then_trims_longest_idle_under_pressure() {
+        let mut b = Brain::new(BUSY, 3.0);
+        b.level = RestLevel::Light;
         // unit 2 works until 60, so it goes idle later than unit 1
         run(
             &mut b,
@@ -307,6 +362,7 @@ mod tests {
         assert_eq!(b.phase(&key(2)), Phase::Resting);
         // plenty of RAM: nothing is trimmed
         assert!(b.tick(305, &[quiet(1), quiet(2)], 8.0).is_empty());
+        b.level = RestLevel::Deep;
         // pressure: cheap purge first, then the longest-idle unit, then a cooldown
         assert_eq!(
             b.tick(310, &[quiet(1), quiet(2)], 2.0),
@@ -324,8 +380,63 @@ mod tests {
     }
 
     #[test]
+    fn light_trims_only_under_pressure_and_never_purges() {
+        let mut b = light();
+        assert!(
+            !run(&mut b, 0, 1200, |_| vec![quiet(1)], 8.0)
+                .iter()
+                .any(|(_, a)| matches!(a, Action::Trim(_) | Action::PurgeStandby))
+        );
+        assert_eq!(b.tick(1205, &[quiet(1)], 2.0), vec![Action::Trim(key(1))]);
+    }
+
+    #[test]
+    fn balanced_trims_after_ten_quiet_minutes() {
+        let mut b = Brain::new(BUSY, 3.0);
+        let acts = run(&mut b, 0, 900, |_| vec![quiet(1)], 8.0);
+        assert_eq!(
+            acts,
+            vec![(180, Action::Rest(key(1))), (600, Action::Trim(key(1)))]
+        );
+    }
+
+    #[test]
+    fn deep_trims_as_soon_as_a_unit_rests() {
+        let mut b = Brain::new(BUSY, 3.0);
+        b.level = RestLevel::Deep;
+        let acts = run(&mut b, 0, 300, |_| vec![quiet(1)], 8.0);
+        assert_eq!(
+            acts,
+            vec![(180, Action::Rest(key(1))), (180, Action::Trim(key(1)))]
+        );
+    }
+
+    #[test]
+    fn deep_purges_at_most_once_per_cooldown() {
+        let mut b = Brain::new(BUSY, 3.0);
+        b.level = RestLevel::Deep;
+        let acts = run(&mut b, 0, 600, |_| vec![working(1)], 1.0);
+        let purges: Vec<u64> = acts
+            .iter()
+            .filter(|(_, a)| *a == Action::PurgeStandby)
+            .map(|(t, _)| *t)
+            .collect();
+        assert_eq!(purges, vec![0, 300, 600]);
+    }
+
+    #[test]
+    fn a_forced_wake_counts_as_activity() {
+        let mut b = Brain::new(BUSY, 3.0);
+        run(&mut b, 0, 200, |_| vec![quiet(1)], 8.0);
+        b.force(key(1), Phase::Working, 205);
+        assert_eq!(b.phase(&key(1)), Phase::Working);
+        assert_eq!(b.quiet_for(&key(1), 210), 5);
+    }
+
+    #[test]
     fn busy_units_are_never_trimmed() {
         let mut b = Brain::new(BUSY, 3.0);
+        b.level = RestLevel::Deep;
         let acts = run(&mut b, 0, 300, |_| vec![working(1)], 1.0);
         assert!(!acts.iter().any(|(_, a)| matches!(a, Action::Trim(_))));
     }

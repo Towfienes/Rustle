@@ -85,6 +85,7 @@ pub const NOTIFYICON_VERSION_4: u32 = 4;
 // Menus
 pub const MF_STRING: u32 = 0x0;
 pub const MF_SEPARATOR: u32 = 0x800;
+pub const MF_CHECKED: u32 = 0x8;
 pub const MF_GRAYED: u32 = 0x1;
 pub const TPM_RIGHTBUTTON: u32 = 0x2;
 pub const TPM_RETURNCMD: u32 = 0x100;
@@ -253,6 +254,39 @@ pub struct NOTIFYICONDATAW {
     pub hBalloonIcon: HICON,
 }
 
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RECT {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct MONITORINFO {
+    pub cbSize: u32,
+    pub rcMonitor: RECT,
+    pub rcWork: RECT,
+    pub dwFlags: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct SYSTEMTIME {
+    pub wYear: u16,
+    pub wMonth: u16,
+    pub wDayOfWeek: u16,
+    pub wDay: u16,
+    pub wHour: u16,
+    pub wMinute: u16,
+    pub wSecond: u16,
+    pub wMilliseconds: u16,
+}
+
+pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
@@ -284,6 +318,15 @@ unsafe extern "system" {
     pub fn Process32FirstW(snap: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
     pub fn Process32NextW(snap: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
     pub fn GlobalMemoryStatusEx(status: *mut MEMORYSTATUSEX) -> BOOL;
+    pub fn GetLogicalDrives() -> u32;
+    pub fn GetDriveTypeW(root: *const u16) -> u32;
+    pub fn GetDiskFreeSpaceExW(
+        root: *const u16,
+        free_to_caller: *mut u64,
+        total: *mut u64,
+        total_free: *mut u64,
+    ) -> BOOL;
+    pub fn K32GetPerformanceInfo(info: *mut PERFORMANCE_INFORMATION, size: u32) -> BOOL;
     pub fn CreateMutexW(attrs: *const c_void, owner: BOOL, name: *const u16) -> HANDLE;
     pub fn CreateEventW(
         attrs: *const c_void,
@@ -296,6 +339,8 @@ unsafe extern "system" {
     pub fn ResetEvent(h: HANDLE) -> BOOL;
     pub fn SetThreadExecutionState(flags: u32) -> u32;
     pub fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
+    pub fn GetLocalTime(t: *mut SYSTEMTIME);
+    pub fn GetSystemTimes(idle: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
 }
 
 #[link(name = "advapi32")]
@@ -395,6 +440,12 @@ unsafe extern "system" {
     pub fn FindWindowW(class: *const u16, title: *const u16) -> HWND;
     pub fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
     pub fn GetSystemMetrics(index: i32) -> i32;
+    pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
+    pub fn GetWindowLongW(hwnd: HWND, index: i32) -> i32;
+    pub fn MonitorFromWindow(hwnd: HWND, flags: u32) -> isize;
+    pub fn GetMonitorInfoW(monitor: isize, info: *mut MONITORINFO) -> BOOL;
+    pub fn GetShellWindow() -> HWND;
+    pub fn GetDesktopWindow() -> HWND;
 }
 
 #[link(name = "dwmapi")]
@@ -451,3 +502,58 @@ impl Drop for Handle {
         }
     }
 }
+
+// ---- pdh (performance counters: GPU engine utilization) ----
+pub const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+pub const PDH_FMT_NOCAP100: u32 = 0x0000_8000;
+pub const PDH_MORE_DATA: u32 = 0x8000_07D2;
+
+#[repr(C)]
+pub struct PdhFmtItem {
+    pub name: *const u16,
+    pub status: u32,
+    pub value: f64,
+}
+
+#[link(name = "pdh")]
+unsafe extern "system" {
+    pub fn PdhOpenQueryW(source: *const u16, user: usize, query: *mut isize) -> u32;
+    pub fn PdhAddEnglishCounterW(
+        query: isize,
+        path: *const u16,
+        user: usize,
+        counter: *mut isize,
+    ) -> u32;
+    pub fn PdhCollectQueryData(query: isize) -> u32;
+    pub fn PdhGetFormattedCounterArrayW(
+        counter: isize,
+        format: u32,
+        size: *mut u32,
+        count: *mut u32,
+        items: *mut u8,
+    ) -> u32;
+    pub fn PdhCloseQuery(query: isize) -> u32;
+}
+
+#[repr(C)]
+#[derive(Default)]
+#[allow(non_snake_case)]
+pub struct PERFORMANCE_INFORMATION {
+    pub cb: u32,
+    pub CommitTotal: usize,
+    pub CommitLimit: usize,
+    pub CommitPeak: usize,
+    pub PhysicalTotal: usize,
+    pub PhysicalAvailable: usize,
+    pub SystemCache: usize,
+    pub KernelTotal: usize,
+    pub KernelPaged: usize,
+    pub KernelNonpaged: usize,
+    pub PageSize: usize,
+    pub HandleCount: u32,
+    pub ProcessCount: u32,
+    pub ThreadCount: u32,
+}
+
+pub const GWL_STYLE: i32 = -16;
+pub const WS_CAPTION: u32 = 0x00C0_0000;

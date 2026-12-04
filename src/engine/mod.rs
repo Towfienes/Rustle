@@ -1,6 +1,10 @@
-//! Gaming-mode logic. `units` and `brain` are pure and unit-tested;
-//! `session` applies their decisions to the system.
+//! Rest and game-mode logic. `units`, `brain`, `games` and `history` are pure and
+//! unit-tested; `session` applies their decisions to the system.
 pub mod brain;
+pub mod command;
+pub mod games;
+pub mod history;
 pub mod session;
 pub mod status;
+pub mod treemap;
 pub mod units;

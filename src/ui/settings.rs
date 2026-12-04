@@ -1,6 +1,8 @@
-use super::App;
 use super::theme::*;
+use super::{App, Page};
 use crate::config::Config;
+use crate::engine::brain::RestLevel;
+use crate::engine::command::{self, Command};
 use crate::sys::system;
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 
@@ -22,20 +24,76 @@ fn row(ui: &mut Ui, head: &str, body: &str, on: &mut bool) -> bool {
     changed
 }
 
+fn level_picker(ui: &mut Ui, level: &mut RestLevel) -> bool {
+    let all = [RestLevel::Light, RestLevel::Balanced, RestLevel::Deep];
+    let idx = all.iter().position(|l| l == level).unwrap_or(1);
+    match segmented(ui, &["Light", "Balanced", "Deep"], idx) {
+        Some(i) => {
+            *level = all[i];
+            true
+        }
+        None => false,
+    }
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
-    ui.label(RichText::new("Settings").size(28.0).family(semibold()));
+    ui.horizontal(|ui| {
+        super::page_title(ui, "Settings", None);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let idx = usize::from(app.page == Page::Lists);
+            if let Some(i) = segmented(ui, &["General", "App lists"], idx) {
+                app.page = if i == 1 { Page::Lists } else { Page::Settings };
+            }
+        });
+    });
     ui.label(dim(
-        "Saved instantly. Gaming mode reads them when it starts.",
+        "Saved instantly. The watcher picks changes up right away.",
     ));
     ui.add_space(14.0);
+    if app.page == Page::Lists {
+        super::lists::show(app, ui);
+        return;
+    }
     let mut changed = false;
     let c = &mut app.cfg;
 
     card(ui, |ui| {
-        title(ui, "Memory");
-        ui.add_space(6.0);
+        title(ui, "Resting");
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label("Trim idle apps when free RAM drops below");
+            ui.label("Everyday");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                changed |= level_picker(ui, &mut c.everyday_level);
+            });
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("While gaming");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                changed |= level_picker(ui, &mut c.game_level);
+            });
+        });
+        ui.add_space(6.0);
+        ui.label(dim(
+            "Light lowers an idle app's priority and keeps its memory, so switching back is instant. \
+             Balanced also trims apps that stay idle a while; they take about a second to wake. \
+             Deep trims as soon as an app rests and clears Windows' standby cache.",
+        ));
+        ui.add_space(10.0);
+        let mut mins = (c.trim_after_secs / 60) as u32;
+        ui.horizontal(|ui| {
+            ui.label("Balanced trims an app after it has been idle for");
+            if ui
+                .add(egui::Slider::new(&mut mins, 2..=60).suffix(" min"))
+                .changed()
+            {
+                c.trim_after_secs = mins as u64 * 60;
+                changed = true;
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label("Trim every idle app when free RAM drops below");
             changed |= ui
                 .add(
                     egui::Slider::new(&mut c.free_ram_floor_gb, 1.0..=8.0)
@@ -44,10 +102,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 )
                 .changed();
         });
-        ui.label(dim("Above this, idle apps only rest (instant to switch back to). Below it, the longest-idle app is trimmed first."));
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label("Busy above");
+            ui.label("An app counts as busy above");
             changed |= ui
                 .add(
                     egui::Slider::new(&mut c.busy_cpu_ms_per_sec, 2.0..=60.0)
@@ -57,13 +114,63 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 .changed();
         });
         ui.label(dim(
-            "Averaged over 30 s. An idle Claude session sits around 0.5 to 8 ms/s; one that is thinking or writing stays at 20 to 30.",
+            "Averaged over 30 s. An idle Claude session sits around 0.5 to 8 ms/s; one that is thinking stays at 20 to 30.",
         ));
     });
     ui.add_space(12.0);
 
     card(ui, |ui| {
-        title(ui, "Gaming mode");
+        title(ui, "Game mode");
+        ui.add_space(6.0);
+        changed |= row(
+            ui,
+            "Turn on by itself",
+            "When a game from Steam, Epic, Riot, Xbox or Roblox starts, or an app fills the screen for a while.",
+            &mut c.game_mode_auto,
+        );
+        let mut grace = (c.game_gone_prompt_secs / 60).max(1) as u32;
+        ui.horizontal(|ui| {
+            ui.label("Turn off after the game has been closed for");
+            if ui
+                .add(egui::Slider::new(&mut grace, 1..=15).suffix(" min"))
+                .changed()
+            {
+                c.game_gone_prompt_secs = grace as u64 * 60;
+                changed = true;
+            }
+        });
+        ui.label(dim(
+            "The wait means a crash and quick relaunch does not flip modes back and forth.",
+        ));
+        ui.add_space(8.0);
+    });
+    ui.add_space(12.0);
+
+    card(ui, |ui| {
+        title(ui, "Browser tabs");
+        ui.add_space(6.0);
+        let mut on = c.tab_sleep;
+        if row(
+            ui,
+            "Let unused tabs sleep",
+            "Turns on Chrome's Memory Saver, Edge's sleeping tabs and Brave's. A sleeping tab reloads when you click it. \
+             Your browser may show \"Managed by your organization\" while this is on; turning it off removes that.",
+            &mut on,
+        ) {
+            c.tab_sleep = on;
+            command::send(&Command::TabSleep(on));
+        }
+        let live = app.status.as_ref().is_some_and(|s| s.tab_sleep);
+        ui.label(dim(if live {
+            "On. Check chrome://policy to see it applied."
+        } else {
+            "Off."
+        }));
+    });
+    ui.add_space(12.0);
+
+    card(ui, |ui| {
+        title(ui, "While gaming");
         ui.add_space(6.0);
         changed |= row(
             ui,
@@ -74,7 +181,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         changed |= row(
             ui,
             "Keep the PC awake",
-            "No sleep or screen-off while gaming mode is on.",
+            "No sleep or screen-off while game mode is on.",
             &mut c.block_sleep,
         );
         changed |= row(
@@ -91,6 +198,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         );
         ui.add_space(4.0);
         title(ui, "Services paused while gaming");
+        ui.label(dim("Started again when game mode ends."));
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             let mut remove = None;
@@ -110,6 +218,23 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     card(ui, |ui| {
         title(ui, "Startup");
         ui.add_space(6.0);
+        let before_auto = c.start_with_windows;
+        if row(
+            ui,
+            "Start with Windows",
+            "Rustle watches quietly in the tray from the moment you sign in. About 2 MB of memory.",
+            &mut c.start_with_windows,
+        ) {
+            changed = true;
+            let ok = if c.start_with_windows {
+                system::install_autostart()
+            } else {
+                system::remove_autostart()
+            };
+            if !ok {
+                c.start_with_windows = before_auto;
+            }
+        }
         let before = c.skip_uac;
         if row(
             ui,
