@@ -42,6 +42,7 @@ struct GameRun {
 pub enum Notice {
     GameOn(String),
     GameOff(String),
+    Weekly(String),
 }
 
 pub struct Session {
@@ -159,7 +160,7 @@ impl Session {
             s.file.relaunch.clear();
         }
         if s.cfg.tab_sleep && !browsers::is_on() {
-            browsers::enable();
+            browsers::enable(&s.cfg.never_sleep_sites);
         }
         s.note(format!(
             "Watching. {} level, free RAM {:.1} GB.",
@@ -438,7 +439,7 @@ impl Session {
                 self.cfg.tab_sleep = on;
                 let _ = self.cfg.save();
                 if on {
-                    let b = browsers::enable();
+                    let b = browsers::enable(&self.cfg.never_sleep_sites);
                     self.note(format!("Tab sleep on for {}", b.join(", ")));
                 } else {
                     browsers::disable();
@@ -488,6 +489,19 @@ impl Session {
 
     /// One watcher tick. Returns a notice when game mode turned on or off.
     pub fn tick(&mut self) -> Option<Notice> {
+        let notice = self.tick_inner();
+        if notice.is_some() {
+            return notice;
+        }
+        let gaming = self.ctl.mode == Mode::Game;
+        let text = self
+            .history
+            .weekly(&system::local_date(), system::is_sunday(), gaming)?;
+        self.history.save();
+        Some(Notice::Weekly(text))
+    }
+
+    fn tick_inner(&mut self) -> Option<Notice> {
         let now = self.now();
         let procs = process::snapshot();
         let names: HashMap<u32, &str> = procs.iter().map(|p| (p.pid, p.name.as_str())).collect();

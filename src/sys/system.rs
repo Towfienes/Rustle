@@ -150,6 +150,12 @@ pub fn local_date() -> String {
     format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
 
+pub fn is_sunday() -> bool {
+    let mut t = SYSTEMTIME::default();
+    unsafe { GetLocalTime(&mut t) };
+    t.wDayOfWeek == 0
+}
+
 /// (idle, total) CPU time since boot in 100 ns units; diff two samples for system CPU %.
 pub fn cpu_times_total() -> (u64, u64) {
     let (mut i, mut k, mut u) = (

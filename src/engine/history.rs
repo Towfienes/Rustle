@@ -28,6 +28,8 @@ pub struct GameSession {
 pub struct History {
     pub days: Vec<Day>,
     pub sessions: Vec<GameSession>,
+    /// Date of the last weekly notice, so there is never more than one a week.
+    pub last_weekly: String,
 }
 
 impl History {
@@ -90,6 +92,28 @@ impl History {
             })
     }
 
+    /// The Sunday summary, once a week, never while gaming, and only when there is something
+    /// to say. Marks itself shown.
+    pub fn weekly(&mut self, today: &str, sunday: bool, gaming: bool) -> Option<String> {
+        if !sunday || gaming || self.last_weekly == today {
+            return None;
+        }
+        let w = self.last_days(7);
+        if w.freed_mb < 1.0 && w.rests == 0 {
+            return None;
+        }
+        self.last_weekly = today.to_string();
+        let mut text = format!(
+            "Rustle handed back {:.1} GB of memory and rested apps {} times.",
+            w.freed_mb / 1024.0,
+            w.rests
+        );
+        if w.game_secs >= 60 {
+            text.push_str(&format!(" You played for {} min.", w.game_secs / 60));
+        }
+        Some(text)
+    }
+
     pub fn load() -> History {
         std::fs::read_to_string(path())
             .ok()
@@ -144,5 +168,23 @@ mod tests {
         assert_eq!(h.days[0].date, "day-010");
         let back: History = serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();
         assert_eq!(back, h);
+    }
+
+    #[test]
+    fn weekly_once_on_sunday_and_never_while_gaming() {
+        let mut h = History::default();
+        h.add_freed("2026-12-06", 2048.0);
+        h.add_rest("2026-12-06");
+        assert_eq!(h.weekly("2026-12-05", false, false), None, "not Sunday");
+        assert_eq!(h.weekly("2026-12-06", true, true), None, "gaming");
+        let t = h.weekly("2026-12-06", true, false).expect("shown");
+        assert!(t.contains("2.0 GB"), "{t}");
+        assert_eq!(h.weekly("2026-12-06", true, false), None, "once");
+    }
+
+    #[test]
+    fn weekly_stays_quiet_with_nothing_to_say() {
+        let mut h = History::default();
+        assert_eq!(h.weekly("2026-12-06", true, false), None);
     }
 }
