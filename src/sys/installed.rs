@@ -43,12 +43,12 @@ pub fn parse_uninstall(s: &str) -> Option<Launch> {
         return None;
     }
     let lower = s.to_ascii_lowercase();
-    if lower.starts_with("msiexec") || lower.contains("\\msiexec.exe") {
-        if let (Some(a), Some(b)) = (s.find('{'), s.find('}'))
-            && a < b
-        {
-            return Some(Launch::Msi(s[a..=b].to_string()));
-        }
+    let msi = lower.starts_with("msiexec") || lower.contains("\\msiexec.exe");
+    if msi
+        && let (Some(a), Some(b)) = (s.find('{'), s.find('}'))
+        && a < b
+    {
+        return Some(Launch::Msi(s[a..=b].to_string()));
     }
     let (program, args) = if let Some(rest) = s.strip_prefix('"') {
         let end = rest.find('"')?;
