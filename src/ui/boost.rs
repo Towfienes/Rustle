@@ -226,7 +226,7 @@ impl Boost {
     }
 }
 
-fn ease_out(x: f32) -> f32 {
+pub(super) fn ease_out(x: f32) -> f32 {
     1.0 - (1.0 - x).powi(3)
 }
 
@@ -258,14 +258,14 @@ fn arc(p: &egui::Painter, c: Pos2, r: f32, start: f32, sweep: f32, stroke: Strok
 }
 
 /// A small arc going round while a step is still working.
-fn spinner(p: &egui::Painter, c: Pos2, r: f32, now: f64, color: Color32) {
+pub(super) fn spinner(p: &egui::Painter, c: Pos2, r: f32, now: f64, color: Color32) {
     p.circle_stroke(c, r, Stroke::new(1.5, mix(SURFACE_HI, color, 0.2)));
     let start = (now * 5.0) as f32;
     arc(p, c, r, start, 1.6, Stroke::new(1.6, color));
 }
 
 /// A tick that draws itself: short stroke first, then the long one.
-fn check(p: &egui::Painter, c: Pos2, s: f32, k: f32, color: Color32) {
+pub(super) fn check(p: &egui::Painter, c: Pos2, s: f32, k: f32, color: Color32) {
     p.circle_filled(c, s + 1.5, mix(SURFACE, color, 0.18 * k));
     let a = c + vec2(-s * 0.55, 0.0);
     let b = c + vec2(-s * 0.15, s * 0.45);
