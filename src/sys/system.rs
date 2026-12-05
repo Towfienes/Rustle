@@ -150,6 +150,21 @@ pub fn local_date() -> String {
     format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
 
+/// Windows' "Animation effects" switch (Settings > Accessibility > Visual effects).
+pub fn animations_enabled() -> bool {
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    let mut on: BOOL = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut on as *mut BOOL).cast(),
+            0,
+        )
+    };
+    ok == 0 || on != 0
+}
+
 pub fn is_sunday() -> bool {
     let mut t = SYSTEMTIME::default();
     unsafe { GetLocalTime(&mut t) };
