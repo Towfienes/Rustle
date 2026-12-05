@@ -595,7 +595,13 @@ fn remove(path: &Path, how: How) -> bool {
 }
 
 /// Clean one target. Paths that fail the rules or are in use are skipped and counted.
+#[cfg(test)]
 pub fn clean(t: &Target, how: How) -> Outcome {
+    clean_with(t, how, &mut |_| {})
+}
+
+/// `clean`, calling `step` with the bytes handled after every entry, for a progress bar.
+pub fn clean_with(t: &Target, how: How, step: &mut dyn FnMut(u64)) -> Outcome {
     let places = places();
     let mut o = Outcome::default();
     let (list, roots): (Vec<(PathBuf, u64, u64)>, Vec<PathBuf>) = match &t.what {
@@ -607,6 +613,7 @@ pub fn clean(t: &Target, how: How) -> Outcome {
                 o.bytes = b;
                 o.items = n;
             }
+            step(b);
             return o;
         }
         What::Contents { root, days } => (old_entries(root, *days), vec![root.clone()]),
@@ -624,15 +631,14 @@ pub fn clean(t: &Target, how: How) -> Outcome {
     for (path, bytes, files) in list {
         if !clean::allowed(&path, &roots, &places) {
             o.skipped += 1;
-            continue;
-        }
-        if remove(&path, how) {
+        } else if remove(&path, how) {
             log(how, &path, bytes);
             o.bytes += bytes;
             o.items += files;
         } else {
             o.skipped += 1;
         }
+        step(bytes);
     }
     o
 }
