@@ -24,6 +24,11 @@ fn row(ui: &mut Ui, head: &str, body: &str, on: &mut bool) -> bool {
     changed
 }
 
+fn floor_max() -> f64 {
+    let total = crate::sys::memory::info().total_gb;
+    ((total - 2.0).floor()).clamp(8.0, 64.0)
+}
+
 fn level_picker(ui: &mut Ui, level: &mut RestLevel) -> bool {
     let all = [RestLevel::Light, RestLevel::Balanced, RestLevel::Deep];
     let idx = all.iter().position(|l| l == level).unwrap_or(1);
@@ -96,7 +101,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.label("Trim every idle app when free RAM drops below");
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut c.free_ram_floor_gb, 1.0..=8.0)
+                    // up to all but 2 GB of this PC's RAM (12 GB on a 16 GB laptop and up)
+                    egui::Slider::new(&mut c.free_ram_floor_gb, 1.0..=floor_max())
                         .step_by(0.5)
                         .suffix(" GB"),
                 )

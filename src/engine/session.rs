@@ -392,7 +392,7 @@ impl Session {
                         .collect();
                     let names: HashMap<u32, &str> =
                         names.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                    self.rest(k, &names);
+                    self.rest(k, &names, true);
                 }
             }
             Command::Wake(label) => {
@@ -568,7 +568,7 @@ impl Session {
             match a {
                 Action::Rest(k) => {
                     self.history.add_rest(&system::local_date());
-                    self.rest(k, &names)
+                    self.rest(k, &names, false)
                 }
                 Action::Wake(k) => self.wake(k),
                 Action::Trim(k) => {
@@ -720,10 +720,13 @@ impl Session {
             .unwrap_or(0.0)
     }
 
-    fn rest(&mut self, k: UnitKey, names: &HashMap<u32, &str>) {
+    /// Rest a unit. `manual`: the user pressed Rest, so its memory is handed back at once at any
+    /// level (they asked for the RAM), and the log says how much, measured before and after.
+    fn rest(&mut self, k: UnitKey, names: &HashMap<u32, &str>, manual: bool) {
         let Some(unit) = self.units.get(&k).cloned() else {
             return;
         };
+        let before = self.unit_ram(&k);
         for &pid in &unit.pids {
             self.remember(pid);
             process::set_priority(pid, BELOW_NORMAL_PRIORITY_CLASS);
@@ -732,28 +735,34 @@ impl Session {
         }
         let mut extra = String::new();
         let group = &self.cfg.workers[k.group];
-        if group.sleeps() && self.sleep_unit(&unit) {
+        let asleep = group.sleeps() && self.sleep_unit(&unit);
+        if asleep {
             extra = ", asleep until you type in its terminal".into();
-            if self.brain.level != RestLevel::Light {
-                // frozen, it cannot pull its memory back: hand it over now
-                self.freed_baseline.get_or_insert(memory::info().free_gb);
-                for &pid in &unit.pids {
-                    process::trim(pid);
-                }
+        }
+        // frozen, it cannot pull its memory back: hand it over now. Pressed by hand: always.
+        if manual || (asleep && self.brain.level != RestLevel::Light) {
+            self.freed_baseline.get_or_insert(memory::info().free_gb);
+            for &pid in &unit.pids {
+                process::trim(pid);
+            }
+            if !asleep || manual {
+                self.brain.force(k, Phase::Trimmed, self.now());
             }
         }
         let group = &self.cfg.workers[k.group];
         if group.per_process && self.cfg.close_idle_language_servers {
             let freed = close_language_servers(&unit, names);
             if freed > 0.0 {
-                extra = format!(", closed its language servers ({freed:.0} MB)");
+                extra.push_str(&format!(", closed its language servers ({freed:.0} MB)"));
             }
         }
-        let ram = self.unit_ram(&k);
-        self.note(format!(
-            "{} is idle: resting ({ram:.0} MB){extra}",
-            unit.label
-        ));
+        let after = self.unit_ram(&k);
+        let ram = if after + 1.0 < before {
+            format!("{before:.0} MB -> {after:.0} MB in RAM")
+        } else {
+            format!("{before:.0} MB")
+        };
+        self.note(format!("{} is idle: resting ({ram}){extra}", unit.label));
     }
 
     /// Freeze an idle agent's root process. Only when its console is known, so typing in its
