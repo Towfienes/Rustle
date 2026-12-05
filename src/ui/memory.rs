@@ -403,6 +403,7 @@ fn ram_bar_card(
 ) {
     let now = ui.input(|i| i.time);
     // the run in flight and, once the watcher answered, its result and when it arrived
+    let last = optimized.clone();
     let result = app
         .optimize
         .and_then(|(_, unix)| optimized.filter(|o| o.at + 1 >= unix));
@@ -446,7 +447,7 @@ fn ram_bar_card(
                 let label = if pending { "Optimizing…" } else { "Optimize RAM" };
                 if button(ui, label, Tone::Primary, !pending)
                     .on_hover_text(
-                        "Every app hands back memory it is not using right now. Games,                          voice and music are left alone. Apps pull back what they need.",
+                        "Idle apps hand back memory they are not using. Apps that are working, games, voice and music are left alone: trimming them only makes them read it straight back.",
                     )
                     .clicked()
                 {
@@ -535,6 +536,21 @@ fn ram_bar_card(
         });
         if let (Some(o), Some(at)) = (&result, result_age) {
             optimize_result(ui, o, (now - at) as f32);
+        } else if let Some(o) = last.filter(|o| o.came_back_pct.is_some()) {
+            // the honest part, once the two-minute check is in: how much stayed handed back
+            let mins = crate::engine::status::unix_now().saturating_sub(o.at) / 60;
+            if mins < 60 {
+                let freed = (o.after_gb - o.before_gb).max(0.0);
+                let back = o.came_back_pct.unwrap_or(0);
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Last Optimize RAM, {mins} min ago: freed {freed:.1} GB, and apps took back {back}% within 2 min. Apps that take it back are left alone next time."
+                    ))
+                    .size(12.0)
+                    .color(DIM),
+                );
+            }
         }
     });
 }
@@ -580,8 +596,11 @@ fn optimize_result(ui: &mut Ui, o: &crate::engine::status::Optimized, age: f32) 
         (
             format!("+{:.1} GB free", freed * count as f64),
             format!(
-                "{} apps handed back memory · free {:.1} → {:.1} GB",
-                o.processes, o.before_gb, o.after_gb
+                "{} idle apps handed back memory · {} working left alone · free {:.1} → {:.1} GB",
+                o.processes,
+                o.busy + o.learned,
+                o.before_gb,
+                o.after_gb
             ),
         )
     };

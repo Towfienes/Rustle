@@ -346,6 +346,44 @@ pub fn subtree(root: u32, kids: &HashMap<u32, Vec<u32>>) -> Vec<u32> {
 mod tests {
     use super::*;
 
+    /// Manual, read-only: which processes Optimize RAM would see as working right now.
+    /// `cargo test --release busy_now -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn busy_now() {
+        let mhz = crate::sys::system::cpu_mhz();
+        let procs = snapshot();
+        let first: Vec<_> = procs.iter().map(|p| (p, cpu_cycles(p.pid))).collect();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let (mut idle_mb, mut busy_mb, mut idle_n) = (0u64, 0u64, 0);
+        let mut busy = Vec::new();
+        for (p, c0) in first {
+            let (Some((c0, cr)), Some((c1, cr1))) = (c0, cpu_cycles(p.pid)) else {
+                continue;
+            };
+            if cr != cr1 {
+                continue;
+            }
+            let ms = (c1 - c0) as f64 / (mhz * 1000.0);
+            let ws = working_set(p.pid) >> 20;
+            if ms > crate::engine::ram::BUSY_MS_PER_SEC {
+                busy_mb += ws;
+                busy.push((ms, p.name.clone(), ws));
+            } else if ws >= 8 {
+                idle_mb += ws;
+                idle_n += 1;
+            }
+        }
+        busy.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (ms, name, ws) in &busy {
+            println!("working {ms:>7.1} ms/s {ws:>6} MB  {name}");
+        }
+        println!(
+            "{} working ({busy_mb} MB), {idle_n} idle over 8 MB ({idle_mb} MB)",
+            busy.len()
+        );
+    }
+
     /// The real chain a resting app goes through, on a child of the test: freeze, trim, cap,
     /// lift the cap, thaw. Needs no admin (the test owns the child).
     #[test]

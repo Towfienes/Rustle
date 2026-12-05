@@ -35,6 +35,69 @@ pub fn is_vm_host(name: &str) -> bool {
     VM_HOSTS.iter().any(|v| n.starts_with(v))
 }
 
+/// Optimize RAM leaves a process alone when it used more CPU than this in the second before:
+/// it is working, and trims it only to read its memory straight back. Measured on this PC:
+/// of 1.1 GB trimmed from every process, about 0.9 GB came back within 3 minutes, nearly all
+/// of it from apps that were running (agents, shells, explorer, svchost, dwm).
+pub const BUSY_MS_PER_SEC: f64 = 10.0;
+/// Too small to be worth the page faults of reading it back.
+pub const TRIM_MIN: u64 = 8 * MB;
+/// When Rustle looks at what came back after an Optimize RAM.
+pub const REGROW_CHECK_SECS: u64 = 120;
+/// A process that took back more than this share of what was trimmed is in use...
+pub const REGROW_SKIP: f64 = 0.5;
+/// ...and is left out of Optimize RAM for this long.
+pub const REGROW_FORGET_SECS: u64 = 30 * 60;
+
+/// What came back after earlier trims, by process name: memory that returns within minutes
+/// was in use, so trimming that app again is wasted work, as Process Lasso's SmartTrim also
+/// concludes (it only trims large background processes, and only under memory pressure).
+#[derive(Debug, Default)]
+pub struct Regrow {
+    seen: std::collections::HashMap<String, (f64, u64)>,
+}
+
+impl Regrow {
+    /// True while `name` recently took back most of what was trimmed.
+    pub fn skip(&self, name: &str, now: u64) -> bool {
+        self.seen.get(name).is_some_and(|&(share, at)| {
+            share > REGROW_SKIP && now.saturating_sub(at) < REGROW_FORGET_SECS
+        })
+    }
+
+    /// `before` and `after` are the working sets around the trim, `now_ws` the one at the
+    /// check. Returns the share that came back, or None when too little was trimmed to tell.
+    pub fn learn(
+        &mut self,
+        name: &str,
+        before: u64,
+        after: u64,
+        now_ws: u64,
+        now: u64,
+    ) -> Option<f64> {
+        let trimmed = before.saturating_sub(after);
+        if trimmed < TRIM_MIN / 2 {
+            return None;
+        }
+        let share = (now_ws.saturating_sub(after) as f64 / trimmed as f64).min(1.0);
+        self.seen.insert(name.to_string(), (share, now));
+        Some(share)
+    }
+}
+
+/// Share (0-100) of trimmed memory that came back, over `(before, after, now)` working sets.
+pub fn came_back_pct(rows: &[(u64, u64, u64)]) -> Option<u8> {
+    let trimmed: u64 = rows.iter().map(|&(b, a, _)| b.saturating_sub(a)).sum();
+    if trimmed < TRIM_MIN {
+        return None;
+    }
+    let back: u64 = rows
+        .iter()
+        .map(|&(b, a, n)| n.saturating_sub(a).min(b.saturating_sub(a)))
+        .sum();
+    Some(((back as f64 / trimmed as f64) * 100.0).round() as u8)
+}
+
 /// The working-set cap for a process that held `ws` bytes before it rested.
 pub fn cap_for(ws: u64) -> u64 {
     (ws / 4).clamp(CAP_MIN, CAP_MAX)
@@ -131,6 +194,49 @@ fn verb_base(verb: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_that_takes_its_memory_back_is_left_alone_for_a_while() {
+        let mut g = Regrow::default();
+        // claude, measured: 916 MB -> 295 MB, 681 MB three minutes later
+        let share = g
+            .learn("claude", 916 * MB, 295 * MB, 681 * MB, 1000)
+            .unwrap();
+        assert!(share > REGROW_SKIP);
+        assert!(g.skip("claude", 1000 + 60));
+        assert!(
+            !g.skip("claude", 1000 + REGROW_FORGET_SECS),
+            "tried again later"
+        );
+        // SearchFilterHost: 28 MB -> 0, only 7 MB back: worth trimming again
+        g.learn("searchfilterhost", 28 * MB, 0, 7 * MB, 1000);
+        assert!(!g.skip("searchfilterhost", 1001));
+        assert!(!g.skip("never-seen", 1001));
+    }
+
+    #[test]
+    fn too_little_trimmed_teaches_nothing() {
+        let mut g = Regrow::default();
+        assert_eq!(g.learn("tiny", 5 * MB, 3 * MB, 5 * MB, 1), None);
+        assert!(!g.skip("tiny", 2));
+        // grew past where it started: counts as all of it back, not more
+        assert_eq!(g.learn("x", 100 * MB, 20 * MB, 400 * MB, 1), Some(1.0));
+    }
+
+    #[test]
+    fn came_back_share_over_all_processes() {
+        let rows = [
+            (100 * MB, 0, 50 * MB), // half back
+            (100 * MB, 0, 0),       // stayed out
+            (10 * MB, 0, 900 * MB), // grew far past: counts only its 10 MB
+        ];
+        assert_eq!(came_back_pct(&rows), Some(29)); // 60 of 210
+        assert_eq!(
+            came_back_pct(&[(4 * MB, 0, 4 * MB)]),
+            None,
+            "too little to say"
+        );
+    }
 
     fn r(label: &str, verb: &str, before: f64, after: f64, ok: bool, why: &str) -> ActionResult {
         ActionResult {
