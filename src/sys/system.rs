@@ -81,6 +81,26 @@ pub fn relaunch_elevated(args: &str) -> bool {
     r > 32
 }
 
+/// ShellExecute a file or URI with a verb ("open", "runas"). True when Windows started it.
+pub fn shell_open(verb: &str, file: &str, params: &str) -> bool {
+    let (v, f, p) = (wide(verb), wide(file), wide(params));
+    let r = unsafe {
+        ShellExecuteW(
+            0,
+            v.as_ptr(),
+            f.as_ptr(),
+            if params.is_empty() {
+                std::ptr::null()
+            } else {
+                p.as_ptr()
+            },
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    r > 32
+}
+
 /// The task exists and starts this very exe. After the exe is moved or a new
 /// version lands elsewhere, the old task would silently start the old copy.
 pub fn task_matches_exe() -> bool {

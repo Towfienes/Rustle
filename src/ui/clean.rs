@@ -47,7 +47,14 @@ pub struct CleanState {
     apps: Option<(Vec<InstalledApp>, bool)>,
     apps_rx: Option<Receiver<(Vec<InstalledApp>, bool)>>,
     apps_all: bool,
+    /// Uninstallers Rustle started: app name -> when. The row says "Uninstalling..." until
+    /// Windows drops the app from its list.
+    uninstalling: std::collections::HashMap<String, f64>,
+    uninstall_check: f64,
 }
+
+/// Give up waiting on an uninstaller after this long (the user may have cancelled it).
+const UNINSTALL_WAIT_SECS: f64 = 30.0 * 60.0;
 
 impl CleanState {
     pub fn badge(&self) -> String {
@@ -583,6 +590,33 @@ fn apps_card(ui: &mut Ui, st: &mut CleanState) {
         st.apps = Some(v);
         st.apps_rx = None;
     }
+    // follow running uninstallers: a registry read every 2 s, only while one is running
+    if !st.uninstalling.is_empty() {
+        let now = ctx.input(|i| i.time);
+        if now - st.uninstall_check >= 2.0 {
+            st.uninstall_check = now;
+            if let Some((apps, _)) = &mut st.apps {
+                let mut gone = Vec::new();
+                apps.retain(|a| {
+                    if st.uninstalling.contains_key(&a.name) && !installed::still_installed(a) {
+                        gone.push(a.name.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                for name in &gone {
+                    st.uninstalling.remove(name);
+                }
+                if !gone.is_empty() {
+                    st.result = Some(format!("Removed {}.", gone.join(", ")));
+                }
+            }
+            st.uninstalling
+                .retain(|_, started| now - *started < UNINSTALL_WAIT_SECS);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
     if st.apps.is_none() && st.apps_rx.is_none() {
         let (tx, rx) = channel();
         let c = ctx.clone();
@@ -602,7 +636,7 @@ fn apps_card(ui: &mut Ui, st: &mut CleanState) {
             });
         });
         ui.label(dim(
-            "Uninstall opens the app's own uninstaller, so you finish it there. Rustle never deletes an app's folder.",
+            "Uninstall opens the app's own uninstaller, so you finish it there. The row goes away by itself when it is done. Rustle never deletes an app's folder.",
         ));
         ui.add_space(8.0);
         let Some((apps, known)) = st.apps.clone() else {
@@ -663,7 +697,7 @@ fn apps_card(ui: &mut Ui, st: &mut CleanState) {
                 FAINT,
             );
             ui.painter().galley(pos2(x, rect.top() + 29.0), g, FAINT);
-            if a.bytes > 0 {
+            if a.bytes > 0 && !st.uninstalling.contains_key(&a.name) {
                 ui.painter().text(
                     pos2(rect.right() - 112.0, rect.center().y),
                     Align2::RIGHT_CENTER,
@@ -676,20 +710,53 @@ fn apps_card(ui: &mut Ui, st: &mut CleanState) {
                 pos2(rect.right() - 96.0, rect.center().y - 15.0),
                 vec2(90.0, 30.0),
             );
+            if st.uninstalling.contains_key(&a.name) {
+                // waiting on the app's own uninstaller: a spinner, and a way to stop waiting
+                let r = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(btn), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spinner();
+                            ui.add(
+                                egui::Label::new(RichText::new("Stop").size(12.5).color(FAINT))
+                                    .sense(Sense::click()),
+                            )
+                            .on_hover_text("Stop waiting for this uninstaller")
+                            .clicked()
+                        })
+                        .inner
+                    })
+                    .inner;
+                ui.painter().text(
+                    pos2(rect.right() - 112.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    "Uninstalling…",
+                    FontId::new(12.5, medium()),
+                    ACCENT,
+                );
+                if r {
+                    st.uninstalling.remove(&a.name);
+                }
+                continue;
+            }
             let clicked = ui
                 .scope_builder(egui::UiBuilder::new().max_rect(btn), |ui| {
                     button(ui, "Uninstall", Tone::Quiet, true).clicked()
                 })
                 .inner;
             if clicked {
-                st.result = Some(if installed::uninstall(a) {
-                    format!(
-                        "Opened {}'s uninstaller. Press Look again when it is done.",
-                        a.name
-                    )
-                } else {
-                    format!("{} has no uninstaller Windows could start.", a.name)
-                });
+                match installed::uninstall(a) {
+                    Ok(()) => {
+                        st.uninstalling
+                            .insert(a.name.clone(), ctx.input(|i| i.time));
+                        st.result = Some(format!(
+                            "{}'s uninstaller is open. Finish it there; Rustle will notice.",
+                            a.name
+                        ));
+                    }
+                    Err(why) => {
+                        st.result = Some(format!("Could not uninstall {}: {why}.", a.name));
+                    }
+                }
             }
         }
         if apps.len() > 8 {
