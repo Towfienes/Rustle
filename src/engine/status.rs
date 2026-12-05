@@ -83,6 +83,9 @@ pub struct Status {
     /// The last few Rest / Trim / Wake clicks and what each did, newest last.
     #[serde(default)]
     pub actions: Vec<super::ram::ActionResult>,
+    /// The watcher's version: after an update the window restarts an older watcher.
+    #[serde(default)]
+    pub version: String,
 }
 
 /// One Optimize RAM pass, measured as the change in free RAM.

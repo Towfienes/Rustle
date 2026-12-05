@@ -4,6 +4,7 @@ mod boost;
 mod clean;
 mod debloat;
 mod disk;
+pub mod farewell;
 mod lists;
 mod memory;
 pub mod monitor;
@@ -132,8 +133,19 @@ pub fn run() {
     );
 }
 
-/// The watcher should always be running; start it if it is not.
+/// The watcher should always be running, and be this version: after an update the old
+/// watcher is still going, so it is stopped (which puts everything back) and started again.
 fn ensure_watcher(cfg: &Config) {
+    let ours = env!("CARGO_PKG_VERSION");
+    if crate::watcher::is_running()
+        && crate::engine::status::Status::load().is_some_and(|s| s.running && s.version != ours)
+    {
+        crate::watcher::signal_stop();
+        let start = std::time::Instant::now();
+        while crate::watcher::is_running() && start.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
     if !crate::watcher::is_running() {
         let _ = std::process::Command::new(crate::sys::system::exe_path())
             .arg("--watch")

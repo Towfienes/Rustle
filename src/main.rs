@@ -1,9 +1,13 @@
 //! Rustle: a gaming mode for Windows that rests idle apps instead of killing your work.
 //!
-//! One executable, three roles:
+//! One executable, four roles:
 //!   Rustle.exe            the window (opened on demand)
 //!   Rustle.exe --watch    gaming mode: tray icon + watcher, a few MB
 //!   Rustle.exe --restore  end gaming mode from a script or shortcut
+//!   Rustle.exe --uninstall  the farewell window (Windows' "Installed apps" runs this)
+//!
+//! Run from anywhere else (a download), it first installs itself to
+//! %LOCALAPPDATA%\Programs\Rustle and lists itself in "Installed apps".
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod art;
@@ -23,6 +27,7 @@ enum Mode {
     Window,
     Watch,
     Restore,
+    Uninstall,
 }
 
 impl Mode {
@@ -31,6 +36,8 @@ impl Mode {
             Mode::Watch
         } else if args.iter().any(|a| a == "--restore") {
             Mode::Restore
+        } else if args.iter().any(|a| a == engine::install::UNINSTALL_ARG) {
+            Mode::Uninstall
         } else {
             Mode::Window
         }
@@ -41,6 +48,7 @@ impl Mode {
             Mode::Window => "",
             Mode::Watch => "--watch",
             Mode::Restore => "--restore",
+            Mode::Uninstall => engine::install::UNINSTALL_ARG,
         }
     }
 }
@@ -82,8 +90,17 @@ fn main() {
     // next to an installed, open Rustle, so it does not hand over to that window.
     let no_elevate = std::env::var_os("RUSTLE_NO_ELEVATE").is_some();
 
-    if mode == Mode::Window && !no_elevate && focus_existing_window() {
-        return;
+    if mode == Mode::Window && !no_elevate {
+        sys::install::cleanup_old();
+        // First run from a download: install, then carry on from the installed copy.
+        if let Some(installed) = sys::install::install_if_needed()
+            && std::process::Command::new(&installed).spawn().is_ok()
+        {
+            return;
+        }
+        if focus_existing_window() {
+            return;
+        }
     }
 
     if !system::is_admin() && !no_elevate {
@@ -95,18 +112,20 @@ fn main() {
             }
         }
         if !system::relaunch_elevated(mode.arg()) {
-            system::message_box(
+            let text = if mode == Mode::Uninstall {
+                "Removing Rustle needs administrator rights to put back what it changed.\n\
+                 Try again and choose Yes on the Windows prompt."
+            } else {
                 "Rustle needs administrator rights to manage other apps' memory and priority.\n\
-                 Start it again and choose Yes on the Windows prompt.",
-                "Rustle",
-                MB_ICONWARNING,
-            );
+                 Start it again and choose Yes on the Windows prompt."
+            };
+            system::message_box(text, "Rustle", MB_ICONWARNING);
         }
         return;
     }
 
     if system::is_admin()
-        && mode != Mode::Restore
+        && matches!(mode, Mode::Window | Mode::Watch)
         && Config::load().skip_uac
         && !system::task_matches_exe()
     {
@@ -122,6 +141,7 @@ fn main() {
                 engine::session::restore_orphaned();
             }
         }
+        Mode::Uninstall => ui::farewell::run(),
     }
 }
 
@@ -135,5 +155,10 @@ mod tests {
         assert_eq!(Mode::from_args(&["--watch".into()]), Mode::Watch);
         assert_eq!(Mode::from_args(&["--restore".into()]), Mode::Restore);
         assert_eq!(Mode::from_args(&[Mode::Watch.arg().into()]), Mode::Watch);
+        assert_eq!(
+            Mode::from_args(&[Mode::Uninstall.arg().into()]),
+            Mode::Uninstall,
+            "the Installed apps entry and the task hand-over must agree"
+        );
     }
 }

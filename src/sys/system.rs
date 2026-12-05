@@ -154,6 +154,11 @@ pub fn remove_task() -> bool {
     run_ok("schtasks.exe", &["/Delete", "/TN", TASK_NAME, "/F"])
 }
 
+/// The task the app registered under its old name, if a machine still has it.
+pub fn remove_legacy_task() -> bool {
+    run_ok("schtasks.exe", &["/Delete", "/TN", LEGACY_TASK_NAME, "/F"])
+}
+
 pub fn run_task() -> bool {
     run_ok("schtasks.exe", &["/Run", "/TN", TASK_NAME])
 }

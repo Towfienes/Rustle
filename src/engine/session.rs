@@ -1312,6 +1312,7 @@ impl Session {
             ram_hist: self.ram_hist.iter().copied().collect(),
             optimized: self.optimized.clone(),
             actions: self.actions.iter().cloned().collect(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
         }
         .save();
     }
