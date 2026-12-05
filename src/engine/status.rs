@@ -157,3 +157,94 @@ pub fn write_atomic(path: &std::path::Path, text: &str) {
         let _ = std::fs::rename(&tmp, path);
     }
 }
+
+/// What switching game mode on or off actually did, step by step, written as each step
+/// finishes so the window can tick it off live (the card shows work, not a canned list).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct BoostReport {
+    /// unix milliseconds when the switch started: a new id means a new switch
+    pub id: u64,
+    pub entering: bool,
+    pub game: String,
+    pub steps: Vec<BoostStep>,
+    pub finished: bool,
+    /// measured change in free RAM over the whole switch
+    pub freed_gb: f64,
+    /// things changed: apps closed, services paused, tweaks applied
+    pub items: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum StepState {
+    #[default]
+    Pending,
+    Done,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct BoostStep {
+    pub label: String,
+    pub detail: String,
+    pub state: StepState,
+}
+
+pub fn boost_path() -> PathBuf {
+    data_dir().join("boost.json")
+}
+
+impl BoostReport {
+    pub fn begin(entering: bool, game: &str, labels: &[&str]) -> BoostReport {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let r = BoostReport {
+            id,
+            entering,
+            game: game.to_string(),
+            steps: labels
+                .iter()
+                .map(|l| BoostStep {
+                    label: l.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        r.save();
+        r
+    }
+
+    /// Mark step `i` and write the file at once.
+    pub fn mark(&mut self, i: usize, state: StepState, detail: impl Into<String>) {
+        if let Some(s) = self.steps.get_mut(i) {
+            s.state = state;
+            s.detail = detail.into();
+        }
+        self.save();
+    }
+
+    pub fn finish(&mut self, freed_gb: f64, items: usize) {
+        for s in &mut self.steps {
+            if s.state == StepState::Pending {
+                s.state = StepState::Skipped;
+            }
+        }
+        self.freed_gb = freed_gb;
+        self.items = items;
+        self.finished = true;
+        self.save();
+    }
+
+    pub fn save(&self) {
+        write_atomic(
+            &boost_path(),
+            &serde_json::to_string(self).unwrap_or_default(),
+        );
+    }
+
+    pub fn load() -> Option<BoostReport> {
+        serde_json::from_str(&std::fs::read_to_string(boost_path()).ok()?).ok()
+    }
+}

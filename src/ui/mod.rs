@@ -56,7 +56,9 @@ pub struct App {
     status: Option<Status>,
     /// The game mode card while it plays, and the mode it last saw (None before the first look).
     boost: Option<boost::Boost>,
-    seen_mode: Option<Mode>,
+    /// last boost.json switch shown, and when the file was last read (egui time)
+    boost_seen: u64,
+    boost_read_at: f64,
     status_at: Instant,
     /// What the user just asked for, shown at once until the watcher's status agrees (or 4 s).
     pending_mode: Option<(Mode, Instant)>,
@@ -164,16 +166,10 @@ impl App {
             },
             cfg,
             status: Status::load(),
-            // RUSTLE_BOOST=enter|leave plays the game mode card at start (screenshots, tuning)
-            boost: match std::env::var("RUSTLE_BOOST").as_deref() {
-                Ok("enter") => Some(boost::Boost::enter(
-                    "Roblox",
-                    boost::enter_steps(&Config::load(), &Status::load().unwrap_or_default()),
-                )),
-                Ok("leave") => Some(boost::Boost::leave(boost::leave_steps(&Config::load()))),
-                _ => None,
-            },
-            seen_mode: None,
+            boost: None,
+            // a switch already over when the window opens is not replayed
+            boost_seen: crate::engine::status::BoostReport::load().map_or(0, |r| r.id),
+            boost_read_at: f64::MIN,
             status_at: Instant::now(),
             pending_mode: None,
             pending_phase: Vec::new(),
@@ -306,7 +302,6 @@ impl App {
             self.status_at = Instant::now();
             self.status = Status::load();
             self.overlay_pending();
-            self.watch_mode();
         }
         ctx.request_repaint_after(every);
     }
@@ -438,43 +433,25 @@ impl App {
             FontId::new(12.0, egui::FontFamily::Proportional),
             DIM,
         );
-        // one click switches the mode; the chevron on the right opens mode and rest level
-        let more = Rect::from_min_max(pos2(rect.right() - 30.0, rect.top()), rect.max);
-        let more_resp = ui
-            .interact(more, ui.scope_id().with("mode-more"), Sense::click())
+        // the whole card opens the menu (mode and rest level); switching is a menu choice,
+        // so a stray click never flips game mode
+        let c = pos2(rect.right() - 16.0, rect.center().y);
+        let open_menu = resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Mode and rest level");
-        let c = more.center();
-        let chev = if more_resp.hovered() || self.mode_menu {
-            TEXT
-        } else {
-            FAINT
-        };
+            .on_hover_text("Mode and rest level")
+            .clicked();
+        let chev = if hover { TEXT } else { FAINT };
+        let flip = if self.mode_menu { -1.0 } else { 1.0 };
         ui.painter().line(
             vec![
-                c + vec2(-4.0, -2.0),
-                c + vec2(0.0, 2.0),
-                c + vec2(4.0, -2.0),
+                c + vec2(-4.0, -2.0 * flip),
+                c + vec2(0.0, 2.0 * flip),
+                c + vec2(4.0, -2.0 * flip),
             ],
             Stroke::new(1.5, chev),
         );
-        if more_resp.clicked() {
+        if open_menu {
             self.mode_menu = !self.mode_menu;
-        } else if resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(if game {
-                "Click to leave game mode"
-            } else {
-                "Click for game mode"
-            })
-            .clicked()
-        {
-            self.send(Command::SetMode(if game {
-                Mode::Everyday
-            } else {
-                Mode::Game
-            }));
-            self.mode_menu = false;
         }
         if self.mode_menu {
             self.mode_popup(ui.ctx(), rect, st.as_ref());
@@ -756,7 +733,8 @@ impl eframe::App for App {
             overview::end_task_modal(self, &ctx);
         }
         self.show_toast(&ctx);
-        if let Some(b) = &self.boost
+        self.follow_boost(&ctx);
+        if let Some(b) = &mut self.boost
             && !b.show(&ctx)
         {
             self.boost = None;
@@ -765,24 +743,34 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// Play the game mode card when the mode flips (not for the mode found at start).
-    fn watch_mode(&mut self) {
-        let Some(st) = &self.status else { return };
-        let now = st.mode;
-        match self.seen_mode {
-            Some(Mode::Everyday) if now == Mode::Game => {
-                let game = st.games.first().map(|g| g.name.clone()).unwrap_or_default();
-                self.boost = Some(boost::Boost::enter(
-                    &game,
-                    boost::enter_steps(&self.cfg, st),
-                ));
+    /// Follow boost.json: a new switch opens the card, later writes tick its steps off.
+    fn follow_boost(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let busy = self.boost.is_some();
+        if now - self.boost_read_at < if busy { 0.12 } else { 0.4 } {
+            if !busy {
+                ctx.request_repaint_after(std::time::Duration::from_millis(400));
             }
-            Some(Mode::Game) if now == Mode::Everyday => {
-                self.boost = Some(boost::Boost::leave(boost::leave_steps(&self.cfg)));
+            return;
+        }
+        self.boost_read_at = now;
+        if !busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(400));
+        }
+        let Some(r) = crate::engine::status::BoostReport::load() else {
+            return;
+        };
+        match &mut self.boost {
+            Some(b) if b.id() == r.id => b.update(r, now),
+            _ if r.id > self.boost_seen => {
+                let fresh = crate::engine::status::unix_now() * 1000 < r.id + 60_000;
+                self.boost_seen = r.id;
+                if fresh {
+                    self.boost = Some(boost::Boost::new(r, now));
+                }
             }
             _ => {}
         }
-        self.seen_mode = Some(now);
     }
 
     fn show_toast(&mut self, ctx: &egui::Context) {

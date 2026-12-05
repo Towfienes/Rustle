@@ -4,7 +4,10 @@ use super::brain::{Action, Brain, Phase, RestLevel, Sample};
 use super::command::Command;
 use super::games::{self, Change, FullscreenWatch, Mode, ModeCtl};
 use super::history::{GameSession, History};
-use super::status::{GameStatus, Optimized, SessionFile, Status, Touched, UnitStatus, unix_now};
+use super::status::{
+    BoostReport, GameStatus, Optimized, SessionFile, Status, StepState, Touched, UnitStatus,
+    unix_now,
+};
 use super::units::{Unit, UnitKey, build_units};
 use crate::config::{Config, any_matches};
 use crate::sys::ffi::{BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
@@ -190,8 +193,22 @@ impl Session {
         s
     }
 
-    /// Game mode on: close background apps, pause services, power plan, trim the rest.
+    /// Game mode on: close background apps, pause services, power plan, Sticky Keys, Clean
+    /// RAM. Each step is reported as it finishes (boost.json) so the window shows real work.
     fn enter_game(&mut self, name: &str) {
+        let mut report = BoostReport::begin(
+            true,
+            name,
+            &[
+                "Game gets first pick of CPU",
+                "Close background apps",
+                "Pause services games don't need",
+                "Power plan",
+                "Sticky Keys shortcut",
+                "Clean RAM",
+            ],
+        );
+        let mut items = 0;
         self.free_at_start_gb = memory::info().free_gb;
         self.game = Some(GameRun {
             name: name.to_string(),
@@ -203,6 +220,11 @@ impl Session {
             "Game mode on for {name}. Free RAM {:.1} GB.",
             self.free_at_start_gb
         ));
+        report.mark(
+            0,
+            StepState::Done,
+            "High priority the moment it runs; other apps rest",
+        );
 
         // 1. Close background apps, remembering the windowed ones to reopen later.
         let procs = process::snapshot();
@@ -228,8 +250,24 @@ impl Session {
                 e.1 += ram;
             }
         }
+        let closed_ram: f64 = closed.values().map(|(_, r)| r).sum();
+        let closed_n = closed.len();
         for (name, (n, ram)) in closed {
             self.note(format!("Closed {name} x{n} ({ram:.0} MB)"));
+        }
+        if closed_n > 0 {
+            items += closed_n;
+            report.mark(
+                1,
+                StepState::Done,
+                format!(
+                    "{closed_n} app{} closed · {}, back when you finish",
+                    if closed_n == 1 { "" } else { "s" },
+                    mb_text(closed_ram)
+                ),
+            );
+        } else {
+            report.mark(1, StepState::Skipped, "None of your close list was running");
         }
 
         // 2. Pause services, all at once (each stop can take seconds).
@@ -246,28 +284,57 @@ impl Session {
                 .collect();
             jobs.into_iter().filter_map(|j| j.join().ok()).collect()
         });
+        let mut paused = Vec::new();
         for (name, ok) in stopped {
             if ok {
                 if !self.file.stopped_services.contains(&name) {
                     self.file.stopped_services.push(name.clone());
                 }
                 self.note(format!("Paused service {name}"));
+                paused.push(name);
             }
+        }
+        self.file.save();
+        if paused.is_empty() {
+            report.mark(2, StepState::Skipped, "Nothing to pause right now");
+        } else {
+            items += paused.len();
+            report.mark(
+                2,
+                StepState::Done,
+                format!("{} paused · {}", paused.len(), short_list(&paused)),
+            );
         }
 
-        // 3. Power plan.
-        if self.cfg.switch_power_plan {
+        // 3. Power plan, plugged in only.
+        if !self.cfg.switch_power_plan {
+            report.mark(3, StepState::Skipped, "Off in Settings");
+        } else if !system::on_ac_power() {
+            self.note("On battery: power plan left as it is".into());
+            report.mark(3, StepState::Skipped, "On battery: your plan stays");
+        } else {
             if self.file.prev_power_plan.is_none() {
                 self.file.prev_power_plan = system::active_power_plan();
+                self.file.save();
             }
-            if !system::on_ac_power() {
-                self.note("On battery: power plan left as it is".into());
-            } else if system::ensure_game_plan() && system::set_power_plan(system::GAME_PLAN) {
+            if system::ensure_game_plan() && system::set_power_plan(system::GAME_PLAN) {
                 self.note("Power plan: Rustle Game (all cores awake)".into());
+                items += 1;
+                report.mark(3, StepState::Done, "Rustle Game · every core awake");
             } else if system::set_power_plan(system::HIGH_PERFORMANCE) {
                 self.note("Power plan: High performance".into());
+                items += 1;
+                report.mark(3, StepState::Done, "High performance");
+            } else {
+                report.mark(3, StepState::Skipped, "Windows refused the change");
             }
         }
+        if self.cfg.block_sleep {
+            system::block_sleep(true);
+        }
+
+        // 4. Sticky Keys shortcut.
+        let mut sticky_done = false;
         if self.cfg.sticky_keys_off
             && self.file.prev_sticky.is_none()
             && let Some(flags) = system::sticky_keys_flags()
@@ -275,30 +342,46 @@ impl Session {
         {
             self.file.prev_sticky = Some(flags);
             self.file.save();
-            system::set_sticky_keys_flags(off);
+            sticky_done = system::set_sticky_keys_flags(off);
         }
-        if self.cfg.block_sleep {
-            system::block_sleep(true);
+        if sticky_done {
+            items += 1;
+            report.mark(
+                4,
+                StepState::Done,
+                "Shift five times won't pop it up mid-game",
+            );
+        } else {
+            report.mark(4, StepState::Skipped, "Already off");
         }
-        self.file.save();
 
-        // 4. Clean RAM: every process but the game hands its memory back; what it needs it
+        // 5. Clean RAM: every process but the game hands its memory back; what it needs it
         // pulls back in, the rest stays out (game boosters do exactly this).
         if self.cfg.trim_background_on_start {
             self.optimize_ram();
+            match &self.optimized {
+                Some(o) => report.mark(
+                    5,
+                    StepState::Done,
+                    format!(
+                        "{} apps · +{:.1} GB free",
+                        o.processes,
+                        (o.after_gb - o.before_gb).max(0.0)
+                    ),
+                ),
+                None => report.mark(5, StepState::Skipped, ""),
+            }
+        } else {
+            report.mark(5, StepState::Skipped, "Off in Settings");
         }
 
         let after = memory::info().free_gb;
         self.freed_at_start_gb = (after - self.free_at_start_gb).max(0.0);
-        let mb = self.freed_at_start_gb * 1024.0;
-        self.history.add_freed(&system::local_date(), mb);
-        if let Some(g) = &mut self.game {
-            g.freed_mb += mb;
-        }
         self.note(format!(
             "Free RAM now {after:.1} GB (+{:.1} GB)",
             self.freed_at_start_gb
         ));
+        report.finish(self.freed_at_start_gb, items);
     }
 
     /// Clean RAM: trim every process except games, the keep-in-RAM list, protected ones and
@@ -361,20 +444,110 @@ impl Session {
 
     /// Game mode off: services, power plan and closed apps come back; resting apps keep resting.
     fn leave_game(&mut self) -> String {
+        let mut report = BoostReport::begin(
+            false,
+            self.game.as_ref().map_or("", |g| g.name.as_str()),
+            &[
+                "Start paused services again",
+                "Your power plan back",
+                "Sticky Keys shortcut back",
+                "Reopen apps closed for the game",
+                "Everyday rest level",
+            ],
+        );
+        let mut items = 0;
         let boosted: Vec<u32> = self.boosted_games.drain().collect();
         for pid in boosted {
             self.restore_pid(pid);
         }
-        restore_rest(&self.file);
-        self.file.stopped_services.clear();
-        self.file.prev_power_plan = None;
-        self.file.prev_sticky = None;
-        self.file.relaunch.clear();
+        // services first and all at once: each start can take a few seconds
+        let services = std::mem::take(&mut self.file.stopped_services);
+        let started: usize = std::thread::scope(|scope| {
+            let jobs: Vec<_> = services
+                .iter()
+                .map(|name| scope.spawn(move || system::start_service(name)))
+                .collect();
+            jobs.into_iter()
+                .filter_map(|j| j.join().ok())
+                .filter(|ok| *ok)
+                .count()
+        });
         self.file.save();
+        if services.is_empty() {
+            report.mark(0, StepState::Skipped, "None were paused");
+        } else {
+            items += started;
+            report.mark(
+                0,
+                StepState::Done,
+                format!("{started} of {} running again", services.len()),
+            );
+        }
+        match self.file.prev_power_plan.take() {
+            Some(plan) => {
+                let ok = system::set_power_plan(&plan);
+                items += ok as usize;
+                report.mark(
+                    1,
+                    if ok {
+                        StepState::Done
+                    } else {
+                        StepState::Skipped
+                    },
+                    if ok {
+                        "Back to the plan you had"
+                    } else {
+                        "Windows refused the change"
+                    },
+                );
+            }
+            None => report.mark(1, StepState::Skipped, "It was never changed"),
+        }
+        self.file.save();
+        match self.file.prev_sticky.take() {
+            Some(flags) => {
+                system::set_sticky_keys_flags(flags);
+                items += 1;
+                report.mark(2, StepState::Done, "As it was before");
+            }
+            None => report.mark(2, StepState::Skipped, "It was never changed"),
+        }
+        self.file.save();
+        let relaunch = std::mem::take(&mut self.file.relaunch);
+        let mut reopened = 0;
+        for path in &relaunch {
+            if std::path::Path::new(path).exists() {
+                system::launch_unelevated(path);
+                reopened += 1;
+            }
+        }
+        self.file.save();
+        if reopened > 0 {
+            items += reopened;
+            report.mark(
+                3,
+                StepState::Done,
+                format!(
+                    "{reopened} app{} reopened",
+                    if reopened == 1 { "" } else { "s" }
+                ),
+            );
+        } else {
+            report.mark(3, StepState::Skipped, "Nothing to reopen");
+        }
         if self.cfg.block_sleep {
             system::block_sleep(false);
         }
         self.brain.level = self.cfg.everyday_level;
+        report.mark(
+            4,
+            StepState::Done,
+            format!(
+                "{}: idle apps keep resting until you use them",
+                self.brain.level.label()
+            ),
+        );
+        report.finish(0.0, items);
         let summary = match self.game.take() {
             Some(g) => {
                 let ended = unix_now();
@@ -1065,6 +1238,24 @@ fn restore_rest(file: &SessionFile) {
         if std::path::Path::new(path).exists() {
             system::launch_unelevated(path);
         }
+    }
+}
+
+fn mb_text(mb: f64) -> String {
+    if mb >= 1024.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else {
+        format!("{mb:.0} MB")
+    }
+}
+
+/// "WSearch, SysMain and 4 more"
+fn short_list(v: &[String]) -> String {
+    match v.len() {
+        0 => String::new(),
+        1 => v[0].clone(),
+        2 => format!("{} and {}", v[0], v[1]),
+        n => format!("{}, {} and {} more", v[0], v[1], n - 2),
     }
 }
 
