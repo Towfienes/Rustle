@@ -1,12 +1,11 @@
-//! Memory: where RAM goes, as tiles. Size is RAM, colour is what Rustle is doing with it.
-//! Tiles keep their spot until a change is over 15%, and glide when they resize.
+//! Memory: where RAM goes, as two shelves. Awake apps on top, what Rustle rested below; a
+//! row's bar is its RAM and glides when the number moves.
 use super::monitor::{AppRow, Kind, Snapshot};
 use super::theme::*;
 use super::{App, page_title};
 use crate::engine::brain::Phase;
 use crate::engine::command::Command;
 use crate::engine::status::Status;
-use crate::engine::treemap::Rect as TRect;
 use eframe::egui::{
     self, Align, Align2, Color32, FontFamily, FontId, Layout, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, pos2, vec2,
@@ -14,7 +13,6 @@ use eframe::egui::{
 
 /// Individual apps above this get their own tile; the rest share "Other apps".
 const OWN_TILE_MB: f64 = 300.0;
-const GAP: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum State {
@@ -310,7 +308,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     page_title(ui, "Memory", Some((&chip.0, chip.1)));
     ui.add_space(16.0);
 
-    ram_bar_card(ui, &live, floor);
+    let optimized = st.as_ref().and_then(|s| s.optimized.clone());
+    ram_bar_card(app, ui, &live, floor, optimized);
     ui.add_space(14.0);
 
     let tiles = build_tiles(&live, st.as_ref(), &app.cfg);
@@ -320,12 +319,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         0.0
     };
     let gap = 14.0;
-    let main_w = ui.available_width() - side - gap - 4.0;
+    let main_w = if side > 0.0 {
+        ui.available_width() - side - gap
+    } else {
+        ui.available_width()
+    };
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         ui.vertical(|ui| {
             ui.set_width(main_w);
-            tiles_card(app, ui, &tiles);
+            shelves_card(app, ui, &tiles);
         });
         if side > 0.0 {
             ui.vertical(|ui| {
@@ -336,7 +339,38 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn ram_bar_card(ui: &mut Ui, live: &Snapshot, floor_gb: f64) {
+/// How long the Optimize RAM result stays up, and how long Rustle waits for the watcher.
+const RESULT_SECS: f32 = 9.0;
+const WAIT_SECS: f32 = 8.0;
+
+fn ram_bar_card(
+    app: &mut App,
+    ui: &mut Ui,
+    live: &Snapshot,
+    floor_gb: f64,
+    optimized: Option<crate::engine::status::Optimized>,
+) {
+    let now = ui.input(|i| i.time);
+    // the run in flight and, once the watcher answered, its result and when it arrived
+    let result = app
+        .optimize
+        .and_then(|(_, unix)| optimized.filter(|o| o.at + 1 >= unix));
+    let pending = app.optimize.is_some() && result.is_none();
+    if let Some((clicked, _)) = app.optimize {
+        let age = (now - clicked) as f32;
+        if (pending && age > WAIT_SECS) || age > WAIT_SECS + RESULT_SECS {
+            app.optimize = None;
+        }
+    }
+    let result_age = result.as_ref().map(|_| {
+        let id = egui::Id::unique("optimize-result-at");
+        ui.ctx()
+            .data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now))
+    });
+    if result.is_none() {
+        ui.ctx()
+            .data_mut(|d| d.remove::<f64>(egui::Id::unique("optimize-result-at")));
+    }
     card(ui, |ui| {
         let total = live.ram_total_gb.max(0.1);
         let avail = total - live.ram_used_gb;
@@ -357,10 +391,22 @@ fn ram_bar_card(ui: &mut Ui, live: &Snapshot, floor_gb: f64) {
                 &format!("of {total:.0} GB in use"),
                 30.0,
             );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if pending { "Optimizing…" } else { "Optimize RAM" };
+                if button(ui, label, Tone::Primary, !pending)
+                    .on_hover_text(
+                        "Every app hands back memory it is not using right now. Games,                          voice and music are left alone. Apps pull back what they need.",
+                    )
+                    .clicked()
+                {
+                    app.send(Command::OptimizeRam);
+                    app.optimize = Some((now, crate::engine::status::unix_now()));
+                }
+            });
         });
         ui.add_space(10.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
-        let p = ui.painter();
+        let p = ui.painter().clone();
         p.rect_filled(rect, 7.0, SURFACE_HI);
         let mut x = rect.left();
         for (i, (_, gb, color)) in parts.iter().enumerate() {
@@ -387,6 +433,41 @@ fn ram_bar_card(ui: &mut Ui, live: &Snapshot, floor_gb: f64) {
             FontId::new(11.0, FontFamily::Proportional),
             DIM,
         );
+        // while the watcher works: a soft band of light sweeps along the bar
+        if pending {
+            let t = ((now * 0.9) % 1.0) as f32;
+            let band = rect.width() * 0.22;
+            let x = rect.left() - band + t * (rect.width() + band * 2.0);
+            let steps = 12;
+            for i in 0..steps {
+                let f = i as f32 / steps as f32;
+                let a = (1.0 - (f * 2.0 - 1.0).abs()) * 0.35;
+                let r = Rect::from_min_max(
+                    pos2((x + f * band).max(rect.left()), rect.top()),
+                    pos2(
+                        (x + (f + 1.0 / steps as f32) * band).min(rect.right()),
+                        rect.bottom(),
+                    ),
+                );
+                if r.width() > 0.0 {
+                    p.rect_filled(r, 0.0, Color32::WHITE.gamma_multiply(a * 0.5));
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        // the moment it lands: a verdigris glow that breathes out
+        if let Some(age) = result_age.map(|t| (now - t) as f32)
+            && age < 1.2
+        {
+            let k = 1.0 - age / 1.2;
+            p.rect_stroke(
+                rect.expand(2.0 + (1.0 - k) * 4.0),
+                9.0,
+                Stroke::new(1.5, REST.gamma_multiply(k)),
+                StrokeKind::Outside,
+            );
+            ui.ctx().request_repaint();
+        }
         ui.add_space(22.0);
         ui.horizontal(|ui| {
             for (label, gb, color) in parts {
@@ -401,20 +482,87 @@ fn ram_bar_card(ui: &mut Ui, live: &Snapshot, floor_gb: f64) {
                 ui.add_space(14.0);
             }
         });
+        if let (Some(o), Some(at)) = (&result, result_age) {
+            optimize_result(ui, o, (now - at) as f32);
+        }
     });
 }
 
-/// Tiles too small to read (or past the twelfth) go into "Other", so every tile can show its
-/// name and number and the map stays calm. Games always keep their own tile.
+/// The Optimize RAM result: the number counts up, then the strip fades after a while.
+fn optimize_result(ui: &mut Ui, o: &crate::engine::status::Optimized, age: f32) {
+    let fade = ((RESULT_SECS - age) / 0.6).clamp(0.0, 1.0);
+    let rise = ((age / 0.35).clamp(0.0, 1.0)).powf(0.5);
+    if fade <= 0.0 {
+        return;
+    }
+    let freed = (o.after_gb - o.before_gb).max(0.0);
+    let count = (age / 0.9).clamp(0.0, 1.0);
+    let count = 1.0 - (1.0 - count).powi(3);
+    ui.add_space(14.0 - (1.0 - rise) * 6.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
+    let p = ui.painter();
+    let a = fade * rise;
+    p.rect_filled(rect, 12.0, mix(SURFACE, REST, 0.10).gamma_multiply(a));
+    p.rect_stroke(
+        rect,
+        12.0,
+        Stroke::new(1.0, mix(BORDER, REST, 0.4).gamma_multiply(a)),
+        StrokeKind::Inside,
+    );
+    let mid = rect.center().y;
+    draw_icon(
+        p,
+        pos2(rect.left() + 26.0, mid),
+        18.0,
+        Icon::Sparkle,
+        REST.gamma_multiply(a),
+    );
+    let (head, sub) = if freed < 0.05 {
+        (
+            "Already lean".to_string(),
+            format!(
+                "{} apps checked · nothing much to hand back right now",
+                o.processes
+            ),
+        )
+    } else {
+        (
+            format!("+{:.1} GB free", freed * count as f64),
+            format!(
+                "{} apps handed back memory · free {:.1} → {:.1} GB",
+                o.processes, o.before_gb, o.after_gb
+            ),
+        )
+    };
+    p.text(
+        pos2(rect.left() + 50.0, mid - 9.0),
+        Align2::LEFT_CENTER,
+        head,
+        FontId::new(17.0, semibold()),
+        TEXT.gamma_multiply(a),
+    );
+    p.text(
+        pos2(rect.left() + 50.0, mid + 12.0),
+        Align2::LEFT_CENTER,
+        sub,
+        FontId::new(12.5, FontFamily::Proportional),
+        DIM.gamma_multiply(a),
+    );
+    if age < RESULT_SECS {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Rows too small to matter (or past the fourteenth) go into "Other", so the shelves stay
+/// short. Games and whatever Rustle rested always keep their own row.
 fn fold_small(tiles: &mut Vec<Tile>) {
     let total: f64 = tiles.iter().map(|t| t.ram_mb).sum();
-    let min = (total * 0.03).max(150.0);
+    let min = (total * 0.01).max(60.0);
     tiles.sort_by(|a, b| b.ram_mb.total_cmp(&a.ram_mb));
     let mut keep = Vec::new();
     let mut folded = Vec::new();
     for t in tiles.drain(..) {
-        let small = t.ram_mb < min || keep.len() >= 11;
-        // games and what Rustle rested are the point of the map: they always keep a tile
+        let small = t.ram_mb < min || keep.len() >= 13;
         let keep_own = matches!(
             t.state,
             State::Game | State::Resting | State::Trimmed | State::Asleep
@@ -450,257 +598,301 @@ fn fold_small(tiles: &mut Vec<Tile>) {
     *tiles = keep;
 }
 
-fn tiles_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
+fn asleep(s: State) -> bool {
+    matches!(s, State::Resting | State::Trimmed | State::Asleep)
+}
+
+const ROW: f32 = 46.0;
+const SHELF_HEAD: f32 = 44.0;
+
+fn shelves_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             title(ui, "By app");
-            ui.label(dim("Size is RAM. Colour is what Rustle is doing with it."));
+            ui.label(dim(
+                "Length is RAM. What Rustle rests sinks to the shelf below and hands memory back.",
+            ));
         });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            for (label, c) in [
-                ("Working", ACCENT),
-                ("Resting", REST),
-                ("Game", GAME),
-                ("Windows", WINDOWS),
-            ] {
-                let (r, _) = ui.allocate_exact_size(vec2(9.0, 9.0), Sense::hover());
-                ui.painter().rect_filled(r, 2.0, c);
-                ui.label(RichText::new(label).size(12.0).color(FAINT));
-                ui.add_space(8.0);
-            }
-        });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
-        // fill the window, never shorter than a readable map
-        let h = (ui.available_height() - 36.0).clamp(320.0, 640.0);
-        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-        // While the pointer is on the map the layout holds still, so a click always lands on
-        // the tile under it. Small drifts never move blocks; only a real change does.
+        let awake_n = tiles.iter().filter(|t| !asleep(t.state)).count();
+        let asleep_n = tiles.len() - awake_n;
+        let height = SHELF_HEAD * 2.0 + ROW * tiles.len().max(1) as f32 + 6.0;
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let frozen = ui
             .ctx()
             .pointer_hover_pos()
             .is_some_and(|p| area.contains(p));
         let items: Vec<(String, f64)> = tiles.iter().map(|t| (t.key.clone(), t.ram_mb)).collect();
-        let layout = app.mem_layout.update(
-            &items,
-            TRect {
-                x: 0.0,
-                y: 0.0,
-                w: area.width() + GAP,
-                h: area.height() + GAP,
-            },
-            0.03,
-            frozen,
-        );
-        // A new layout does not fly tiles across each other: the map dips and comes back
-        // with the blocks in their new places.
+        let order = app.mem_order.update(&items, 0.12, frozen).to_vec();
+        let max_ram = tiles.iter().map(|t| t.ram_mb).fold(1.0, f64::max);
         let now = ui.input(|i| i.time);
-        let version = app.mem_layout.version();
-        if app.mem_version != version {
-            if app.mem_version != 0 {
-                app.mem_relaid_at = now;
+        let ctx = ui.ctx().clone();
+
+        // where each row should sit: awake shelf first, then the asleep shelf
+        let mut targets: Vec<(&Tile, f32)> = Vec::new();
+        let mut y = SHELF_HEAD;
+        for k in order.iter() {
+            if let Some(t) = tiles.iter().find(|t| &t.key == k && !asleep(t.state)) {
+                targets.push((t, y));
+                y += ROW;
             }
-            app.mem_version = version;
         }
-        let since = (now - app.mem_relaid_at) as f32;
-        let dip = if since < 0.25 {
-            ui.ctx().request_repaint();
-            0.45 + 0.55 * (since / 0.25)
-        } else {
-            1.0
-        };
-        let placed: Vec<(&Tile, TRect)> = layout
+        if awake_n == 0 {
+            y += ROW;
+        }
+        let asleep_head = y;
+        y += SHELF_HEAD;
+        for k in order.iter() {
+            if let Some(t) = tiles.iter().find(|t| &t.key == k && asleep(t.state)) {
+                targets.push((t, y));
+                y += ROW;
+            }
+        }
+
+        let p = ui.painter().clone();
+        let resting_mb: f64 = tiles
             .iter()
-            .filter_map(|(k, r)| tiles.iter().find(|t| &t.key == k).map(|t| (t, *r)))
-            .collect();
-        for (t, r) in placed {
-            // glide to the new size
-            let id = ui.scope_id().with(("tile", &t.key));
+            .filter(|t| asleep(t.state))
+            .map(|t| t.ram_mb)
+            .sum();
+        shelf_head(
+            &p,
+            area,
+            0.0,
+            Icon::Sparkle,
+            ACCENT,
+            "Awake",
+            &format!("{awake_n}"),
+            "",
+        );
+        let head_y =
+            ctx.animate_value_with_time(egui::Id::unique("mem-asleep-head"), asleep_head, 0.35);
+        shelf_head(
+            &p,
+            area,
+            head_y,
+            Icon::Moon,
+            REST,
+            "Asleep",
+            &format!("{asleep_n}"),
+            &if asleep_n == 0 {
+                "Nothing resting yet. Idle apps settle here by themselves.".to_string()
+            } else {
+                format!("holding {} in RAM", fmt_mb(resting_mb))
+            },
+        );
+
+        for (t, target_y) in targets {
+            let id = egui::Id::unique(("shelf-row", &t.key));
+            let y = ctx.animate_value_with_time(id.with("y"), target_y, 0.35);
             let rect = Rect::from_min_size(
-                pos2(area.left() + r.x, area.top() + r.y),
-                vec2((r.w - GAP).max(0.0), (r.h - GAP).max(0.0)),
+                pos2(area.left(), area.top() + y),
+                vec2(area.width(), ROW - 6.0),
             );
-            if rect.width() < 2.0 || rect.height() < 2.0 {
-                continue;
-            }
-            // a tile that was not on the map a moment ago fades in instead of popping
-            // (born at, last frame drawn): missing from the previous frame counts as new
-            let pass = ui.ctx().cumulative_pass_nr();
-            let born = ui.ctx().data_mut(|d| {
-                let slot = d.get_temp_mut_or_insert_with(id.with("life"), || (now, pass));
-                if slot.1 + 1 < pass {
-                    slot.0 = now;
-                }
-                slot.1 = pass;
-                slot.0
-            });
-            let age = (now - born) as f32;
-            let fade = (age / 0.3).clamp(0.0, 1.0);
-            if fade < 1.0 {
-                ui.ctx().request_repaint();
-            }
-            let selected = app.mem_selected.as_deref() == Some(t.key.as_str());
             let resp = ui
                 .interact(rect, id, Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            paint_tile(
-                ui,
-                rect,
-                t,
-                selected,
-                resp.hovered(),
-                age == 0.0,
-                fade * dip,
-            );
+            let selected = app.mem_selected.as_deref() == Some(t.key.as_str());
+            paint_row(ui, &p, rect, t, max_ram, selected, resp.hovered(), now);
             if resp.clicked() {
                 app.mem_selected = if selected { None } else { Some(t.key.clone()) };
             }
-            resp.on_hover_text(format!("{} · {}", t.title, fmt_mb(t.ram_mb)));
         }
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         ui.label(
-            RichText::new(
-                "Click a tile for options · tiles hold still while your pointer is on the map",
-            )
-            .size(12.0)
-            .color(FAINT),
+            RichText::new("Click a row for options · rows hold still while your pointer is here")
+                .size(12.0)
+                .color(FAINT),
         );
     });
 }
 
-fn paint_tile(ui: &Ui, rect: Rect, t: &Tile, selected: bool, hovered: bool, new: bool, fade: f32) {
-    // the colour fades when the state changes: copper rusting to verdigris when an app rests
-    let id = ui.scope_id().with(("tile-color", &t.key));
-    if new && matches!(t.state, State::Resting | State::Trimmed | State::Asleep) {
-        // a group just split off to rest: start it copper so it visibly rusts
-        for (n, v) in [("r", ACCENT.r()), ("g", ACCENT.g()), ("b", ACCENT.b())] {
-            ui.ctx().animate_value_with_time(id.with(n), v as f32, 0.6);
-        }
-    }
-    let target = t.state.color();
-    let c = [target.r(), target.g(), target.b()].map(|v| v as f32);
-    let r = ui.ctx().animate_value_with_time(id.with("r"), c[0], 0.6);
-    let g = ui.ctx().animate_value_with_time(id.with("g"), c[1], 0.6);
-    let b = ui.ctx().animate_value_with_time(id.with("b"), c[2], 0.6);
-    let color = Color32::from_rgb(r as u8, g as u8, b as u8);
-
-    let fill = mix(SURFACE, color, if hovered { 0.34 } else { 0.28 });
-    let stroke = if selected {
-        Stroke::new(1.5, color)
-    } else {
-        Stroke::new(1.0, mix(SURFACE, color, 0.45))
-    };
-    let mut p = ui.painter_at(rect.expand(2.0));
-    p.set_opacity(fade);
-    p.rect(rect, 10.0, fill, stroke, StrokeKind::Inside);
-    if t.state == State::Untouched {
-        // dashed edge: Rustle never touches it
-        dashed_rect(&p, rect.shrink(0.5), mix(SURFACE, TEXT, 0.25));
-    }
-
-    let pad = 12.0;
-    let inner = rect.shrink(pad);
-    let small = rect.width() < 92.0 || rect.height() < 70.0;
-    let tiny = rect.width() < 56.0 || rect.height() < 44.0;
-    let text_c = mix(TEXT, color, 0.15);
-    let mut clip = ui.painter_at(rect.shrink(4.0));
-    clip.set_opacity(fade);
-    let short = !tiny && rect.height() < 72.0;
-    if short {
-        // name left, number right, on one line
-        let (num, _) = if t.ram_mb >= 1024.0 {
-            (format!("{:.1}", t.ram_mb / 1024.0), "GB")
-        } else {
-            (format!("{:.0}", t.ram_mb), "MB")
-        };
-        let ng = ui
-            .painter()
-            .layout_no_wrap(num, FontId::new(15.0, semibold()), TEXT);
-        let nw = ng.size().x;
-        clip.galley(
-            pos2(inner.right() - nw, rect.center().y - ng.size().y / 2.0),
-            ng,
-            TEXT,
-        );
-        let room = inner.width() - nw - 8.0;
-        if room > 24.0 {
-            let title_g = elide(ui, &t.title, FontId::new(13.0, semibold()), room, text_c);
-            clip.galley(
-                pos2(inner.left(), rect.center().y - title_g.size().y / 2.0),
-                title_g,
-                text_c,
-            );
-        }
-        return;
-    }
-    if !tiny {
-        let title_g = elide(
-            ui,
-            &t.title,
-            FontId::new(13.5, semibold()),
-            inner.width(),
-            text_c,
-        );
-        clip.galley(inner.left_top(), title_g, text_c);
-        if !small {
-            clip.text(
-                inner.left_top() + vec2(0.0, 20.0),
-                Align2::LEFT_TOP,
-                format!("· {}", t.state.label()),
-                FontId::new(12.0, FontFamily::Proportional),
-                mix(DIM, color, 0.5),
-            );
-        }
-    }
-    // the number, bottom left; big tiles get a big number
-    let big = rect.height() > 180.0 && rect.width() > 180.0;
-    let (num, unit) = if t.ram_mb >= 1024.0 {
-        (format!("{:.1}", t.ram_mb / 1024.0), "GB")
-    } else {
-        (format!("{:.0}", t.ram_mb), "MB")
-    };
-    let size = if big {
-        30.0
-    } else if tiny {
-        11.5
-    } else {
-        18.0
-    };
-    let ng = ui
-        .painter()
-        .layout_no_wrap(num, FontId::new(size, semibold()), TEXT);
-    let pos = if tiny {
-        rect.center() - ng.size() / 2.0
-    } else {
-        pos2(inner.left(), inner.bottom() - ng.size().y)
-    };
-    let nw = ng.size().x;
-    let nh = ng.size().y;
-    clip.galley(pos, ng, TEXT);
-    if !tiny && nw + 30.0 < inner.width() {
-        clip.text(
-            pos2(pos.x + nw + 4.0, pos.y + nh - 3.0),
-            Align2::LEFT_BOTTOM,
-            unit,
-            FontId::new(11.5, FontFamily::Proportional),
-            DIM,
-        );
-    }
+#[allow(clippy::too_many_arguments)]
+fn shelf_head(
+    p: &egui::Painter,
+    area: Rect,
+    y: f32,
+    icon: Icon,
+    color: Color32,
+    name: &str,
+    count: &str,
+    note: &str,
+) {
+    let mid = area.top() + y + SHELF_HEAD * 0.45;
+    draw_icon(p, pos2(area.left() + 8.0, mid), 14.0, icon, color);
+    let g = p.layout_no_wrap(name.to_uppercase(), FontId::new(11.5, semibold()), color);
+    let x = area.left() + 22.0;
+    p.galley(pos2(x, mid - g.size().y / 2.0), g.clone(), color);
+    let x = x + g.size().x + 8.0;
+    p.text(
+        pos2(x, mid),
+        Align2::LEFT_CENTER,
+        count,
+        FontId::new(11.5, medium()),
+        FAINT,
+    );
+    p.text(
+        pos2(area.right(), mid),
+        Align2::RIGHT_CENTER,
+        note,
+        FontId::new(12.0, FontFamily::Proportional),
+        FAINT,
+    );
+    let line_y = area.top() + y + SHELF_HEAD - 8.0;
+    p.line_segment(
+        [pos2(area.left(), line_y), pos2(area.right(), line_y)],
+        Stroke::new(1.0, mix(BORDER, color, 0.25)),
+    );
 }
 
-fn dashed_rect(p: &egui::Painter, r: Rect, c: Color32) {
-    let st = Stroke::new(1.0, c);
-    let pts = [
-        r.left_top(),
-        r.right_top(),
-        r.right_bottom(),
-        r.left_bottom(),
-        r.left_top(),
-    ];
-    for w in pts.windows(2) {
-        p.extend(egui::Shape::dashed_line(&[w[0], w[1]], st, 4.0, 4.0));
+#[allow(clippy::too_many_arguments)]
+fn paint_row(
+    ui: &Ui,
+    p: &egui::Painter,
+    rect: Rect,
+    t: &Tile,
+    max_ram: f64,
+    selected: bool,
+    hovered: bool,
+    now: f64,
+) {
+    let ctx = ui.ctx();
+    let id = egui::Id::unique(("shelf-row", &t.key));
+    // the colour turns as the state changes: copper rusting to verdigris when an app rests
+    let to_rest = if asleep(t.state) { 1.0 } else { 0.0 };
+    let k = ctx.animate_value_with_time(id.with("rust"), to_rest, 0.6);
+    let base = match t.state {
+        State::Game => GAME,
+        State::Working => ACCENT,
+        _ if asleep(t.state) => REST,
+        _ => WINDOWS,
+    };
+    let color = if matches!(t.state, State::Working) || asleep(t.state) {
+        mix(ACCENT, REST, k)
+    } else {
+        base
+    };
+    if selected || hovered {
+        p.rect_filled(
+            rect.expand2(vec2(6.0, 0.0)),
+            10.0,
+            if selected {
+                SURFACE_HI
+            } else {
+                mix(SURFACE, SURFACE_HI, 0.6)
+            },
+        );
     }
+    if selected {
+        p.rect_stroke(
+            rect.expand2(vec2(6.0, 0.0)),
+            10.0,
+            Stroke::new(1.0, mix(BORDER_HI, color, 0.5)),
+            StrokeKind::Inside,
+        );
+    }
+    let mid = rect.center().y;
+    // name and what Rustle is doing with it
+    let name_w = 210.0_f32.min(rect.width() * 0.32);
+    p.circle_filled(pos2(rect.left() + 6.0, mid), 4.0, color);
+    let name = p.layout(
+        t.title.clone(),
+        FontId::new(13.5, semibold()),
+        TEXT,
+        f32::INFINITY,
+    );
+    let name = clip_galley(
+        p,
+        name,
+        &t.title,
+        name_w - 22.0,
+        FontId::new(13.5, semibold()),
+    );
+    p.galley(pos2(rect.left() + 18.0, mid - 15.0), name, TEXT);
+    p.text(
+        pos2(rect.left() + 18.0, mid + 8.0),
+        Align2::LEFT_CENTER,
+        t.state.label(),
+        FontId::new(11.5, FontFamily::Proportional),
+        mix(FAINT, color, 0.55),
+    );
+
+    // the bar: its length is RAM and it glides when the number moves
+    let num_w = 78.0;
+    let bar = Rect::from_min_max(
+        pos2(rect.left() + name_w, mid - 4.0),
+        pos2(rect.right() - num_w - 12.0, mid + 4.0),
+    );
+    p.rect_filled(bar, 4.0, mix(SURFACE, SURFACE_HI, 0.8));
+    let frac = (t.ram_mb / max_ram).clamp(0.0, 1.0) as f32;
+    let w = ctx.animate_value_with_time(id.with("w"), frac * bar.width(), 0.5);
+    // memory just handed back: a ghost of the old length fades out behind the bar
+    let (ghost_from, ghost_at) = ctx.data_mut(|d| {
+        let slot =
+            d.get_temp_mut_or_insert_with(id.with("ghost"), || (t.ram_mb, t.ram_mb, f64::MIN));
+        // slot: (last seen MB, ghost MB, ghost start)
+        if t.ram_mb < slot.0 * 0.8 && slot.0 - t.ram_mb > 40.0 {
+            slot.1 = slot.0;
+            slot.2 = now;
+        }
+        slot.0 = t.ram_mb;
+        (slot.1, slot.2)
+    });
+    let ghost_age = (now - ghost_at) as f32;
+    if ghost_age < 1.8 {
+        let a = 1.0 - (ghost_age / 1.8);
+        let gw = (ghost_from / max_ram).clamp(0.0, 1.0) as f32 * bar.width();
+        p.rect_filled(
+            Rect::from_min_size(bar.min, vec2(gw, bar.height())),
+            4.0,
+            mix(SURFACE_HI, REST, 0.35).gamma_multiply(a),
+        );
+        p.text(
+            pos2(bar.left() + gw + 8.0, mid),
+            Align2::LEFT_CENTER,
+            format!("-{}", fmt_mb(ghost_from - t.ram_mb)),
+            FontId::new(12.0, medium()),
+            REST.gamma_multiply(a),
+        );
+        ctx.request_repaint();
+    }
+    if w > 0.5 {
+        p.rect_filled(
+            Rect::from_min_size(bar.min, vec2(w.max(4.0), bar.height())),
+            4.0,
+            color,
+        );
+    }
+    p.text(
+        pos2(rect.right(), mid),
+        Align2::RIGHT_CENTER,
+        fmt_mb(t.ram_mb),
+        FontId::new(14.0, medium()),
+        TEXT,
+    );
+}
+
+/// The galley, or a copy cut to fit `max_w` with an ellipsis.
+fn clip_galley(
+    p: &egui::Painter,
+    g: std::sync::Arc<egui::Galley>,
+    text: &str,
+    max_w: f32,
+    font: FontId,
+) -> std::sync::Arc<egui::Galley> {
+    if g.size().x <= max_w {
+        return g;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for n in (1..chars.len()).rev() {
+        let s: String = chars[..n].iter().collect::<String>() + "…";
+        let c = p.layout(s, font.clone(), TEXT, f32::INFINITY);
+        if c.size().x <= max_w {
+            return c;
+        }
+    }
+    g
 }
 
 fn detail(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {

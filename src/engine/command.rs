@@ -18,6 +18,8 @@ pub enum Command {
     /// Process name to add to the never-touch list.
     NeverRest(String),
     TrimIdleNow,
+    /// Trim every process but games and the keep-in-RAM list, like a game booster's Clean RAM.
+    OptimizeRam,
     TabSleep(bool),
     Reload,
 }

@@ -37,8 +37,11 @@ fn service_name(s: &str) -> &str {
 /// What game mode does on this PC, as the steps the card shows.
 pub fn enter_steps(cfg: &Config, st: &Status) -> Vec<String> {
     let mut v = vec!["Game gets first pick of CPU".to_string()];
+    if cfg.sticky_keys_off {
+        v.push("Sticky Keys shortcut off".into());
+    }
     if cfg.switch_power_plan {
-        v.push("High performance power plan".into());
+        v.push("All CPU cores awake (Rustle Game plan)".into());
     }
     if !cfg.services.is_empty() {
         let names: Vec<&str> = cfg.services.iter().map(|s| service_name(s)).collect();
@@ -62,6 +65,17 @@ pub fn enter_steps(cfg: &Config, st: &Status) -> Vec<String> {
     });
     if cfg.block_sleep {
         v.push("PC stays awake while you play".into());
+    }
+    // measured, not promised: the Clean RAM pass the watcher ran as the game started
+    if let Some(o) = &st.optimized
+        && st.game_since > 0
+        && o.at + 5 >= st.game_since
+        && o.after_gb > o.before_gb + 0.05
+    {
+        v.push(format!(
+            "Free RAM {:.1} → {:.1} GB",
+            o.before_gb, o.after_gb
+        ));
     }
     v
 }
@@ -259,6 +273,7 @@ mod tests {
         cfg.switch_power_plan = false;
         cfg.services.clear();
         cfg.block_sleep = false;
+        cfg.sticky_keys_off = false;
         let v = enter_steps(&cfg, &st);
         assert_eq!(v.len(), 2, "{v:?}");
         let cfg = Config::default();

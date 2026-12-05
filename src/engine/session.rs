@@ -4,7 +4,7 @@ use super::brain::{Action, Brain, Phase, RestLevel, Sample};
 use super::command::Command;
 use super::games::{self, Change, FullscreenWatch, Mode, ModeCtl};
 use super::history::{GameSession, History};
-use super::status::{GameStatus, SessionFile, Status, Touched, UnitStatus, unix_now};
+use super::status::{GameStatus, Optimized, SessionFile, Status, Touched, UnitStatus, unix_now};
 use super::units::{Unit, UnitKey, build_units};
 use crate::config::{Config, any_matches};
 use crate::sys::ffi::{BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
@@ -78,6 +78,8 @@ pub struct Session {
     mhz: f64,
     /// Agents asleep, and the console that wakes each one when it gets input.
     consoles: HashMap<UnitKey, Console>,
+    last_optimize: Option<Instant>,
+    optimized: Option<Optimized>,
 }
 
 struct Console {
@@ -147,6 +149,8 @@ impl Session {
             self_pid: std::process::id(),
             mhz: system::cpu_mhz(),
             consoles: HashMap::new(),
+            last_optimize: None,
+            optimized: None,
             cfg,
         };
         // agents left asleep by a run that never restored: wake them before anything else
@@ -164,10 +168,14 @@ impl Session {
             s.file.save();
         }
         // game-mode leftovers from a crash: put them back before starting fresh
-        if !s.file.stopped_services.is_empty() || s.file.prev_power_plan.is_some() {
+        if !s.file.stopped_services.is_empty()
+            || s.file.prev_power_plan.is_some()
+            || s.file.prev_sticky.is_some()
+        {
             restore_rest(&s.file);
             s.file.stopped_services.clear();
             s.file.prev_power_plan = None;
+            s.file.prev_sticky = None;
             s.file.relaunch.clear();
         }
         if s.cfg.tab_sleep && !browsers::is_on() {
@@ -252,48 +260,32 @@ impl Session {
             if self.file.prev_power_plan.is_none() {
                 self.file.prev_power_plan = system::active_power_plan();
             }
-            if system::set_power_plan(system::HIGH_PERFORMANCE) {
+            if !system::on_ac_power() {
+                self.note("On battery: power plan left as it is".into());
+            } else if system::ensure_game_plan() && system::set_power_plan(system::GAME_PLAN) {
+                self.note("Power plan: Rustle Game (all cores awake)".into());
+            } else if system::set_power_plan(system::HIGH_PERFORMANCE) {
                 self.note("Power plan: High performance".into());
             }
+        }
+        if self.cfg.sticky_keys_off
+            && self.file.prev_sticky.is_none()
+            && let Some(flags) = system::sticky_keys_flags()
+            && let Some(off) = system::sticky_without_shortcut(flags)
+        {
+            self.file.prev_sticky = Some(flags);
+            self.file.save();
+            system::set_sticky_keys_flags(off);
         }
         if self.cfg.block_sleep {
             system::block_sleep(true);
         }
         self.file.save();
 
-        // 4. Trim plain background processes (never workers, games, protected or the app in front).
+        // 4. Clean RAM: every process but the game hands its memory back; what it needs it
+        // pulls back in, the rest stays out (game boosters do exactly this).
         if self.cfg.trim_background_on_start {
-            let units = build_units(&procs, &self.cfg);
-            let in_units: HashSet<u32> = units
-                .iter()
-                .flat_map(|u| u.roots.iter().chain(u.pids.iter()).copied())
-                .collect();
-            let fg = process::foreground_pid();
-            let mut n = 0;
-            for p in &procs {
-                let worker = self
-                    .cfg
-                    .workers
-                    .iter()
-                    .any(|g| any_matches(&g.processes, &p.name));
-                if p.pid <= 4
-                    || p.pid == self.self_pid
-                    || Some(p.pid) == fg
-                    || in_units.contains(&p.pid)
-                    || worker
-                    || self.protected(&p.name)
-                    || self.boosted_games.contains(&p.pid)
-                {
-                    continue;
-                }
-                if process::trim(p.pid) {
-                    n += 1;
-                }
-            }
-            memory::purge_standby();
-            self.note(format!(
-                "Trimmed {n} background processes and cleared the standby cache"
-            ));
+            self.optimize_ram();
         }
 
         let after = memory::info().free_gb;
@@ -309,6 +301,64 @@ impl Session {
         ));
     }
 
+    /// Clean RAM: trim every process except games, the keep-in-RAM list, protected ones and
+    /// Rustle. Apps in use pull back what they touch; the rest stays out of RAM. Measured as
+    /// the change in free RAM a moment later, never summed per process.
+    fn optimize_ram(&mut self) {
+        let before = memory::info().free_gb;
+        let mut n = 0;
+        for p in process::snapshot() {
+            if p.pid <= 4
+                || p.pid == self.self_pid
+                || self.boosted_games.contains(&p.pid)
+                || any_matches(&self.cfg.games, &p.name)
+                || any_matches(&self.cfg.keep_in_ram, &p.name)
+                || self.protected(&p.name)
+            {
+                continue;
+            }
+            if process::trim(p.pid) {
+                n += 1;
+            }
+        }
+        if self.brain.level == RestLevel::Deep {
+            memory::purge_standby();
+        }
+        // trimmed pages leave through the modified list; give it a moment before measuring
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let after = memory::info().free_gb;
+        let freed = (after - before).max(0.0);
+        self.history
+            .add_freed(&system::local_date(), freed * 1024.0);
+        if let Some(g) = &mut self.game {
+            g.freed_mb += freed * 1024.0;
+        }
+        self.last_optimize = Some(Instant::now());
+        self.optimized = Some(Optimized {
+            at: unix_now(),
+            before_gb: before,
+            after_gb: after,
+            processes: n,
+        });
+        self.note(format!(
+            "Optimized RAM: {n} processes trimmed, free {before:.1} -> {after:.1} GB"
+        ));
+    }
+
+    /// In game, when free RAM falls under the floor again: optimize, at most every 2 minutes.
+    fn optimize_under_pressure(&mut self) {
+        if self.game.is_none() || memory::info().free_gb >= self.cfg.free_ram_floor_gb {
+            return;
+        }
+        if self
+            .last_optimize
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(120))
+        {
+            return;
+        }
+        self.optimize_ram();
+    }
+
     /// Game mode off: services, power plan and closed apps come back; resting apps keep resting.
     fn leave_game(&mut self) -> String {
         let boosted: Vec<u32> = self.boosted_games.drain().collect();
@@ -318,6 +368,7 @@ impl Session {
         restore_rest(&self.file);
         self.file.stopped_services.clear();
         self.file.prev_power_plan = None;
+        self.file.prev_sticky = None;
         self.file.relaunch.clear();
         self.file.save();
         if self.cfg.block_sleep {
@@ -432,6 +483,9 @@ impl Session {
                     self.trim(k);
                 }
             }
+            Command::OptimizeRam => {
+                self.optimize_ram();
+            }
             Command::NeverRest(name) => {
                 if !any_matches(&self.cfg.never_touch, &name) {
                     self.cfg.never_touch.push(name.clone());
@@ -501,6 +555,7 @@ impl Session {
     /// One watcher tick. Returns a notice when game mode turned on or off.
     pub fn tick(&mut self) -> Option<Notice> {
         let notice = self.tick_inner();
+        self.optimize_under_pressure();
         if notice.is_some() {
             return notice;
         }
@@ -791,19 +846,49 @@ impl Session {
         let Some((cycles, con_created)) = process::cpu_cycles(console) else {
             return false;
         };
-        self.remember(root);
-        let Some(t) = self.file.touched.iter_mut().find(|t| t.pid == root) else {
+        // Freeze the whole tree, not just the root: MCP servers and helpers under an idle agent
+        // kept running (indexing, polling), their CPU made the agent look busy and woke it.
+        let names: HashMap<u32, &str> = procs.iter().map(|p| (p.pid, p.name.as_str())).collect();
+        let tree: Vec<u32> = std::iter::once(root)
+            .chain(unit.pids.iter().copied().filter(|&p| p != root))
+            .filter(|&p| {
+                p != console
+                    && !names
+                        .get(&p)
+                        .is_some_and(|n| matches!(*n, "conhost" | "openconsole"))
+            })
+            .collect();
+        for &pid in &tree {
+            self.remember(pid);
+        }
+        let mut marked = 0;
+        for t in self.file.touched.iter_mut() {
+            if tree.contains(&t.pid) {
+                t.suspended = true;
+                marked += 1;
+            }
+        }
+        if marked == 0 {
             return false;
-        };
-        t.suspended = true;
+        }
         self.file.save();
         if !process::suspend(root) {
-            if let Some(t) = self.file.touched.iter_mut().find(|t| t.pid == root) {
-                t.suspended = false;
+            for t in self.file.touched.iter_mut() {
+                if tree.contains(&t.pid) {
+                    t.suspended = false;
+                }
             }
             self.file.save();
             return false;
         }
+        for &pid in &tree[1..] {
+            if !process::suspend(pid)
+                && let Some(t) = self.file.touched.iter_mut().find(|t| t.pid == pid)
+            {
+                t.suspended = false;
+            }
+        }
+        self.file.save();
         self.consoles.insert(
             unit.key,
             Console {
@@ -942,6 +1027,7 @@ impl Session {
             tab_sleep: browsers::is_on(),
             cpu_hist: self.cpu_hist.iter().copied().collect(),
             ram_hist: self.ram_hist.iter().copied().collect(),
+            optimized: self.optimized.clone(),
         }
         .save();
     }
@@ -986,6 +1072,9 @@ impl Session {
 
 /// Services, power plan and app relaunch: the parts of a restore that need no live session.
 fn restore_rest(file: &SessionFile) {
+    if let Some(flags) = file.prev_sticky {
+        system::set_sticky_keys_flags(flags);
+    }
     for name in &file.stopped_services {
         system::start_service(name);
     }

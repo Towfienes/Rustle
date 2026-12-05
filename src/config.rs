@@ -80,6 +80,9 @@ pub enum DiskDelete {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    /// Saved-config format; older files are upgraded once by `load`.
+    #[serde(default)]
+    pub version: u32,
     /// Games get High priority and are never trimmed or closed.
     pub games: Vec<String>,
     /// Never treated as a game, even from a launcher folder or fullscreen.
@@ -95,6 +98,10 @@ pub struct Config {
     pub busy_markers: Vec<String>,
     /// Services paused during gaming mode and started again on restore.
     pub services: Vec<String>,
+    /// Never trimmed by Optimize RAM: voice, music and capture would stutter.
+    pub keep_in_ram: Vec<String>,
+    /// Turn off the Shift-five-times Sticky Keys shortcut while gaming.
+    pub sticky_keys_off: bool,
 
     /// Trim idle workers only when free RAM drops below this many GB.
     pub free_ram_floor_gb: f64,
@@ -131,9 +138,36 @@ fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
+/// The format `Config::default` writes.
+pub const CONFIG_VERSION: u32 = 2;
+
+/// Paused while gaming: what game boosters pause, minus the ones games or sign-in need
+/// (wlidsvc for Xbox/Game Pass sign-in, NgcSvc for the PIN, VaultSvc for saved logins).
+pub const GAME_SERVICES: &[&str] = &[
+    "WSearch",
+    "SysMain",
+    "Spooler",
+    "StiSvc",
+    "StorSvc",
+    "fdPHost",
+    "FDResPub",
+    "QWAVE",
+    "WdiSystemHost",
+];
+
+/// Background helpers that are safe to close for a game (they come back on their own or at
+/// the next sign-in).
+const UPDATERS: &[&str] = &[
+    "GoogleUpdate",
+    "MicrosoftEdgeUpdate",
+    "BackgroundDownload",
+    "AdobeARM",
+];
+
 impl Default for Config {
     fn default() -> Self {
         Config {
+            version: CONFIG_VERSION,
             games: strings(&[
                 "RobloxPlayerBeta",
                 "javaw",
@@ -167,6 +201,10 @@ impl Default for Config {
                 "Wispr*",
                 "Teams",
                 "ms-teams",
+                "GoogleUpdate",
+                "MicrosoftEdgeUpdate",
+                "BackgroundDownload",
+                "AdobeARM",
             ]),
             max_close: strings(&[
                 "claude",
@@ -217,7 +255,17 @@ impl Default for Config {
                 "cargo", "rustc", "msbuild", "cl", "link", "dotnet", "go", "make", "cmake",
                 "ninja", "gradle", "pytest", "vitest", "jest", "tsc", "esbuild", "vite",
             ]),
-            services: strings(&["WSearch", "SysMain", "Spooler"]),
+            services: strings(GAME_SERVICES),
+            keep_in_ram: strings(&[
+                "Discord",
+                "obs64",
+                "obs32",
+                "Spotify",
+                "Streamlabs*",
+                "voicemeeter*",
+                "audiodg",
+            ]),
+            sticky_keys_off: true,
             free_ram_floor_gb: 3.0,
             busy_cpu_ms_per_sec: 10.0,
             tick_secs: 5,
@@ -248,13 +296,38 @@ impl Default for Config {
 impl Config {
     pub fn load() -> Config {
         match std::fs::read_to_string(config_path()) {
-            Ok(text) => toml::from_str(&text).unwrap_or_default(),
+            Ok(text) => {
+                let mut c: Config = toml::from_str(&text).unwrap_or_default();
+                if c.upgrade() {
+                    let _ = c.save();
+                }
+                c
+            }
             Err(_) => {
                 let c = Config::default();
                 let _ = c.save();
                 c
             }
         }
+    }
+
+    /// Bring an older saved config up to date without undoing the user's own edits.
+    /// True when something changed.
+    pub fn upgrade(&mut self) -> bool {
+        if self.version >= CONFIG_VERSION {
+            return false;
+        }
+        // v2: the game boost learned from game boosters
+        if self.services == strings(&["WSearch", "SysMain", "Spooler"]) {
+            self.services = strings(GAME_SERVICES);
+        }
+        for u in UPDATERS {
+            if !self.close_apps.iter().any(|a| a.eq_ignore_ascii_case(u)) {
+                self.close_apps.push(u.to_string());
+            }
+        }
+        self.version = CONFIG_VERSION;
+        true
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -282,6 +355,35 @@ pub fn any_matches(patterns: &[String], name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_config_is_upgraded_once_and_keeps_its_edits() {
+        // a v1 file: no version, the old three services, one app of the user's own
+        let text = "services = [\"WSearch\", \"SysMain\", \"Spooler\"]
+close_apps = [\"Zalo\"]
+free_ram_floor_gb = 12.0
+";
+        let mut c: Config = toml::from_str(text).unwrap();
+        assert_eq!(c.version, 0, "a missing version must read as old");
+        assert!(c.upgrade());
+        assert_eq!(c.services.len(), GAME_SERVICES.len());
+        assert!(
+            !c.services.iter().any(|s| s == "wlidsvc"),
+            "Xbox sign-in stays"
+        );
+        assert!(c.close_apps.contains(&"Zalo".to_string()));
+        assert!(c.close_apps.contains(&"GoogleUpdate".to_string()));
+        assert_eq!(c.free_ram_floor_gb, 12.0);
+        assert!(!c.upgrade(), "only once");
+        // services the user chose stay theirs
+        let mut d: Config = toml::from_str(
+            "services = [\"WSearch\"]
+",
+        )
+        .unwrap();
+        d.upgrade();
+        assert_eq!(d.services, vec!["WSearch".to_string()]);
+    }
 
     #[test]
     fn wildcards() {

@@ -77,6 +77,19 @@ pub struct Status {
     pub cpu_hist: Vec<u8>,
     #[serde(default)]
     pub ram_hist: Vec<u8>,
+    /// The last Optimize RAM (by hand, at game start or under pressure in game).
+    #[serde(default)]
+    pub optimized: Option<Optimized>,
+}
+
+/// One Optimize RAM pass, measured as the change in free RAM.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Optimized {
+    /// unix seconds
+    pub at: u64,
+    pub before_gb: f64,
+    pub after_gb: f64,
+    pub processes: usize,
 }
 
 impl Status {
@@ -116,6 +129,9 @@ pub struct SessionFile {
     pub stopped_services: Vec<String>,
     pub relaunch: Vec<String>,
     pub touched: Vec<Touched>,
+    /// Sticky Keys flags before game mode turned the shortcut off.
+    #[serde(default)]
+    pub prev_sticky: Option<u32>,
 }
 
 impl SessionFile {
