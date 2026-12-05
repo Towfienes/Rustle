@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Process snapshot and the per-process knobs Rustle turns.
 use super::ffi::*;
 use std::collections::{HashMap, HashSet};

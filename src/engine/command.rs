@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Requests from the window to the background watcher. Each command is its own small file
 //! in %APPDATA%\Rustle\commands, so two quick clicks never overwrite each other; a named
 //! event wakes the watcher right away.

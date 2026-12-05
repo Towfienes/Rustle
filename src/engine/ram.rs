@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Pure rules for handing memory back: how much a resting app may keep in RAM, and the words
 //! for what a Rest or Trim did, so every click gets a measured answer.
 use serde::{Deserialize, Serialize};
@@ -10,6 +12,28 @@ pub const CAP_MAX: u64 = 256 * MB;
 /// Only under this much free RAM is Windows' file cache worth dropping: it already counts
 /// as free, and dropping it makes the next file reads slower.
 pub const PURGE_BELOW_GB: f64 = 1.0;
+
+/// Virtual machines and Android emulators. Their RAM is a whole guest OS: trimming it makes
+/// the guest page from disk and stutter for minutes, so Optimize RAM never touches them.
+const VM_HOSTS: &[&str] = &[
+    "qemu-system-",    // Android Studio emulator, MuMu 12+, plain QEMU
+    "vmmem",           // Hyper-V, WSL 2, Windows Sandbox (vmmem, vmmemwsl)
+    "virtualboxvm",    // VirtualBox
+    "vboxheadless",    // VirtualBox headless
+    "vmware-vmx",      // VMware
+    "mumuvmmheadless", // MuMu
+    "hd-player",       // BlueStacks
+    "dnplayer",        // LDPlayer
+    "ldvboxheadless",  // LDPlayer's VM
+    "noxvmhandle",     // Nox
+    "memuheadless",    // MEmu
+];
+
+/// True for a VM or emulator process, by its normalized name (lowercase, no ".exe").
+pub fn is_vm_host(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    VM_HOSTS.iter().any(|v| n.starts_with(v))
+}
 
 /// The working-set cap for a process that held `ws` bytes before it rested.
 pub fn cap_for(ws: u64) -> u64 {
@@ -125,6 +149,25 @@ mod tests {
         assert_eq!(cap_for(4096 * MB), CAP_MAX);
         assert_eq!(cap_for(400 * MB), 100 * MB);
         assert_eq!(cap_for(20 * MB), CAP_MIN, "never squeezed under the floor");
+    }
+
+    #[test]
+    fn virtual_machines_are_never_trimmed() {
+        for vm in [
+            "qemu-system-x86_64-headless",
+            "qemu-system-x86_64",
+            "vmmem",
+            "vmmemwsl",
+            "VirtualBoxVM",
+            "vmware-vmx",
+            "HD-Player",
+            "dnplayer",
+        ] {
+            assert!(is_vm_host(vm), "{vm}");
+        }
+        for app in ["chrome", "claude", "qemu-img", "vmware", "player"] {
+            assert!(!is_vm_host(app), "{app}");
+        }
     }
 
     #[test]

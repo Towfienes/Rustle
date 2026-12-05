@@ -77,6 +77,12 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 - New-install defaults are generic (updaters, helpers, background downloaders); saved configs keep
   their lists. No MAX boost. The window reloads config.toml when its mtime changes, so an edit
   made elsewhere is not overwritten by the next Settings change.
+- Optimize RAM never trims VMs or Android emulators (`engine::ram::is_vm_host`: qemu-system-*, vmmem,
+  VirtualBox, VMware, BlueStacks, LDPlayer, Nox, MEmu): trimming a guest OS makes it page for minutes.
+- License: GPL-3.0-or-later since 0.5.0 (0.1.0 stays MIT) with section 7 terms in NOTICE: keep the
+  "Made by Lamng" credit and repo link (code, README, Settings > About), mark changes, no use of the
+  Rustle name or logo. Every .rs file starts with the SPDX line and copyright; keep it on new files.
+- Tests must not write to the user's data folder (`sys::clean::log` goes to temp under `cfg(test)`).
 - No network code. No telemetry.
 - Named Lullaram before 0.1.0; `config::data_dir` moves `%APPDATA%\Lullaram` to `Rustle` once.
 - Brand "Patina" (Figma page "Rustle v2"): graphite surfaces, copper = working/primary, verdigris =

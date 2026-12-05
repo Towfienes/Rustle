@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Installed desktop apps, their size and when they last ran, for "apps you rarely open".
 //! Rustle never deletes an app's folder: Uninstall runs the app's own uninstaller.
 use std::collections::HashMap;

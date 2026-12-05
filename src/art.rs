@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 // Rustle's mark: three stacked bars on a copper tile (amber in game mode), drawn in code
 // so the tray, the window and the .exe icon (via build.rs, which `include!`s this file)
 // all match. Keep it free of crate imports: build.rs compiles it on its own.

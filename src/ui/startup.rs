@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Startup: what starts with Windows, as blocks you drag down to the sleep shelf. Nothing is
 //! uninstalled: Windows' own StartupApproved switch is flipped, with a backup to undo it.
 

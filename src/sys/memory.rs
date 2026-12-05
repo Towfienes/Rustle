@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! System-wide memory: free RAM, privileges, and the standby-list purge
 //! (the "freed 2 GB!" number every game booster shows).
 use super::ffi::*;

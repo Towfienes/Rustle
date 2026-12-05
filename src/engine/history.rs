@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! What Rustle did, kept across restores, restarts and crashes: memory it handed back
 //! (measured as the change in system free memory), rests, trims and game sessions.
 //! Stored as %APPDATA%\Rustle\history.json, 90 days, a few KB.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Thin wrappers over Windows. Everything that touches the OS lives here,
 //! so the decision logic in `engine` stays pure and testable.
 pub mod appx;

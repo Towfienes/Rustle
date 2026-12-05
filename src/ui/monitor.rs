@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! What the window shows live: processes grouped by app, CPU, RAM and GPU. Sampled on its
 //! own thread every 2 s while the window is open; closing the window ends the thread.
 use crate::config::{Config, any_matches};

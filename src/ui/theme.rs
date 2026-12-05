@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! "Patina" look: warm graphite surfaces, copper for working, verdigris for resting,
 //! amber for games. Inter, embedded (OFL, see assets/fonts). Plus the handful of widgets
 //! the app draws itself.

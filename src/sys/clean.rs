@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Find what Clean can offer, and delete what the user picked. Every single path is checked
 //! with `engine::clean::allowed` right before it is removed, and written to deletions.log.
 
@@ -563,10 +565,16 @@ fn log(how: How, path: &Path, bytes: u64) {
         bytes,
         path.display()
     );
+    // tests delete their own temp files: keep them out of the user's real log
+    let dir = if cfg!(test) {
+        std::env::temp_dir()
+    } else {
+        crate::config::data_dir()
+    };
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(crate::config::data_dir().join("deletions.log"))
+        .open(dir.join("deletions.log"))
     {
         let _ = f.write_all(line.as_bytes());
     }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Elevation, the no-UAC scheduled task, services, power plans and sleep blocking.
 use super::ffi::*;
 use std::os::windows::process::CommandExt;

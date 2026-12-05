@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! When to rest, wake and trim each worker unit. Pure: time and measurements come in,
 //! actions come out, so the whole policy is unit-tested.
 //!

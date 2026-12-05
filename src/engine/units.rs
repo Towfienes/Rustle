@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Group the process tree into worker units.
 //!
 //! A unit is a worker root plus every descendant that is not itself a worker root,

@@ -13,7 +13,7 @@ you left open, and turns into a game mode by itself the moment a game starts.</p
   <a href="https://github.com/Towfienes/Rustle/releases/latest"><img src="https://img.shields.io/github/v/release/Towfienes/Rustle?color=e58a60&label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1c1a1e" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/written%20in-Rust-1c1a1e" alt="Written in Rust">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1c1a1e" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-1c1a1e" alt="GPL-3.0 license"></a>
 </p>
 
 <p align="center">
@@ -225,6 +225,17 @@ exclusions, so scans do not slow down game loading. Protection stays on.
 
 ## License
 
-[MIT](LICENSE). Inter is © The Inter Project Authors, under the SIL Open Font License
+Copyright (C) 2026 Lamng Ngo. Rustle is free software under the
+[GNU GPL, version 3 or later](LICENSE), with the additional terms in [NOTICE](NOTICE):
+
+- You may use, study, change and share Rustle, also in your own builds.
+- If you share a changed version, its source must stay open under the same license, it must
+  keep the credit "Made by Lamng" with a link to this repository (in the code, the README and
+  the app's About section), and it must say that it was changed.
+- The name "Rustle" and its logo are not part of the license: a changed version needs its own
+  name and icon. "Based on Rustle by Lamng" is fine.
+
+Rustle 0.1.0 was released under the MIT License and stays under it; every version from 0.5.0 on
+is GPL-3.0-or-later. Inter is © The Inter Project Authors, under the SIL Open Font License
 (`assets/fonts/Inter-LICENSE.txt`). The Debloat presets follow the tweak lists of
 [WinUtil](https://github.com/ChrisTitusTech/winutil) by Chris Titus Tech (MIT). Made by **Lamng**.

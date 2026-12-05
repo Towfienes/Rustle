@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! A gaming session: start, tick, restore. This is where the brain's decisions
 //! meet the OS.
 use super::brain::{Action, Brain, Phase, RestLevel, Sample};
@@ -422,6 +424,7 @@ impl Session {
                 || self.boosted_games.contains(&p.pid)
                 || any_matches(&self.cfg.games, &p.name)
                 || any_matches(&self.cfg.keep_in_ram, &p.name)
+                || super::ram::is_vm_host(&p.name)
                 || self.protected(&p.name)
             {
                 continue;

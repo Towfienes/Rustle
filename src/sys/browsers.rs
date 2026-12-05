@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Browser tab sleep through the browsers' own policies (verified on a non-domain PC, see
 //! specs/001-smart-rest-modes/research.md). Written to HKCU, so no admin is needed; every
 //! previous value is recorded in tab-sleep-backup.json before the first write.

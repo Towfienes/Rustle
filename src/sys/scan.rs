@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Walk a drive into an `engine::disk::Dir` on several threads. Read-only: nothing is opened
 //! for writing, nothing is followed through a junction or link (those would count twice).
 
