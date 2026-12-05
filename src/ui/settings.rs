@@ -153,6 +153,29 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ui.add_space(12.0);
 
     card(ui, |ui| {
+        title(ui, "Deleting on the Disk map");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(dim("Delete does:"));
+            use crate::config::DiskDelete;
+            let all = [DiskDelete::Ask, DiskDelete::RecycleBin, DiskDelete::Forever];
+            let idx = all.iter().position(|m| *m == c.disk_delete).unwrap_or(0);
+            if let Some(i) = segmented(
+                ui,
+                &["Ask each time", "Recycle Bin", "Delete for good"],
+                idx,
+            ) {
+                c.disk_delete = all[i];
+                changed = true;
+            }
+        });
+        ui.label(dim(
+            "Windows, your programs, apps' data and other accounts can never be deleted from the map.",
+        ));
+    });
+    ui.add_space(12.0);
+
+    card(ui, |ui| {
         title(ui, "Browser tabs");
         ui.add_space(6.0);
         let mut on = c.tab_sleep;

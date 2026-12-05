@@ -122,6 +122,44 @@ pub fn allowed(path: &Path, roots: &[PathBuf], places: &Places) -> bool {
         .any(|r| p != r && under(&p, &r))
 }
 
+/// Why Disk will not delete `path`, or None when it may (to the Recycle Bin or for good, the
+/// user's pick). Stricter than Clean's `protected`: apps' data, other accounts and Windows'
+/// own hidden folders stay too, whatever the user ticks.
+pub fn disk_refusal(path: &Path, places: &Places) -> Option<&'static str> {
+    let Some(p) = norm(path) else {
+        return Some("Not a real folder path.");
+    };
+    let parts: Vec<&str> = p.split('\\').collect();
+    if parts
+        .iter()
+        .skip(1)
+        .any(|c| c.starts_with('$') || *c == "system volume information")
+        || parts
+            .iter()
+            .any(|c| matches!(*c, "pagefile.sys" | "hiberfil.sys" | "swapfile.sys"))
+    {
+        return Some("Windows keeps this for itself.");
+    }
+    let profile = norm(&places.profile).unwrap_or_default();
+    if !profile.is_empty() && under(&p, &format!("{profile}\\appdata")) {
+        return Some("Apps keep their data here; uninstall the app instead.");
+    }
+    // C:\Users itself and other accounts' folders
+    if parts.len() <= 3 && parts.get(1) == Some(&"users") {
+        return Some("A user account's folder.");
+    }
+    // all of Windows and the program folders, even the caches Clean may empty
+    let system = std::iter::once(&places.windows).chain(places.system.iter());
+    if protected(path, places)
+        || system
+            .filter_map(|s| norm(s))
+            .any(|s| !s.is_empty() && under(&p, &s))
+    {
+        return Some("Windows, your programs or a main folder of your account.");
+    }
+    None
+}
+
 /// A folder of build output that its project can make again, given the names of the files
 /// next to it. Only these are ever offered as "rebuildable".
 pub fn rebuildable_output(folder: &str, siblings: &[String]) -> Option<&'static str> {
@@ -298,5 +336,39 @@ mod tests {
         assert!(!is_installer("thesis.docx"));
         assert_eq!(days_since(0, 86_400 * 45 + 5), 45);
         assert_eq!(days_since(100, 50), 0);
+    }
+
+    #[test]
+    fn disk_refuses_system_apps_data_and_accounts() {
+        let pl = places();
+        for s in [
+            r"C:\",
+            r"C:\Windows\Temp\x",
+            r"C:\Program Files\Steam",
+            r"C:\Users",
+            r"C:\Users\other",
+            r"C:\Users\lam\AppData\Local\Discord",
+            r"C:\Users\lam\Documents",
+            r"C:\$Recycle.Bin\S-1-5",
+            r"C:\System Volume Information",
+            r"C:\pagefile.sys",
+            r"C:\Users\lam\Projects\app\.git",
+        ] {
+            assert!(disk_refusal(&p(s), &pl).is_some(), "{s} must be refused");
+        }
+    }
+
+    #[test]
+    fn disk_allows_the_users_own_things() {
+        let pl = places();
+        for s in [
+            r"C:\Users\lam\Downloads\old.iso",
+            r"C:\Users\lam\Videos\clips",
+            r"C:\Users\lam\Projects\app\node_modules",
+            r"D:\Games\Old",
+            r"C:\XboxGames\Halo",
+        ] {
+            assert_eq!(disk_refusal(&p(s), &pl), None, "{s} should be allowed");
+        }
     }
 }
