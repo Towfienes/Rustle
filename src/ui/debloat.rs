@@ -133,9 +133,29 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .filter(|i| i.needed.is_some() && i.optimized)
         .cloned()
         .collect();
+    // switched off by Rustle, on again now: a Windows update or the app itself put it back.
+    // Defender exclusions are left out: without admin they read as empty, and a new game
+    // folder makes the list incomplete without anything having come back.
+    let came_back: Vec<Item> = app
+        .items
+        .iter()
+        .flatten()
+        .filter(|i| {
+            i.needed.is_none()
+                && !i.optimized
+                && !matches!(i.kind, crate::debloat::Kind::DefenderExclusions { .. })
+                && app.backup.find(&i.id).is_some()
+        })
+        .cloned()
+        .collect();
     let plan_items: Vec<Item> = items
         .iter()
-        .chain(mistakes.iter().filter(|i| i.category == Category::Startup))
+        .chain(
+            mistakes
+                .iter()
+                .chain(&came_back)
+                .filter(|i| i.category == Category::Startup),
+        )
         .cloned()
         .collect();
     let (off, on) = debloat::plan(&plan_items, &app.debloat.want);
@@ -164,17 +184,36 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 let remove: Vec<String> = app.debloat.remove.iter().cloned().collect();
                 app.debloat_busy = true;
                 app.spawn(&ctx, move || {
+                    let before = debloat::vitals();
                     let point = crate::sys::system::restore_point("Rustle debloat");
                     let mut b = Backup::load();
                     let mut failed: Vec<String> = Vec::new();
+                    let (mut done_off, mut done_on) = (Vec::new(), Vec::new());
                     for item in &off {
-                        if debloat::optimize(item, &mut b).is_err() {
-                            failed.push(item.title.clone());
+                        match debloat::optimize(item, &mut b) {
+                            Ok(()) => done_off.push(item.id.clone()),
+                            Err(_) => failed.push(item.title.clone()),
                         }
                     }
                     for item in &on {
-                        if debloat::revert(item, &mut b).is_err() {
-                            failed.push(item.title.clone());
+                        match debloat::revert(item, &mut b) {
+                            Ok(()) => done_on.push(item.id.clone()),
+                            Err(_) => failed.push(item.title.clone()),
+                        }
+                    }
+                    if !done_off.is_empty() || !done_on.is_empty() {
+                        let after = debloat::vitals();
+                        let broke = debloat::problems(&before, &after);
+                        b.record_apply(debloat::ApplyRecord {
+                            at: before.at,
+                            off: done_off,
+                            on: done_on,
+                            before,
+                            after: Some(after),
+                            after_boot: None,
+                        });
+                        if !broke.is_empty() {
+                            failed.push(format!("check: {}", broke.join("; ")));
                         }
                     }
                     b.save();
@@ -199,6 +238,24 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 app.debloat.want.clear();
                 app.debloat.remove.clear();
                 app.debloat.preset = None;
+            }
+            ui.add_space(8.0);
+            let has_last = !app.backup.applies.is_empty();
+            if button(ui, "Undo last Apply", Tone::Quiet, !busy && has_last)
+                .on_hover_text("Put back only what the last Apply changed")
+                .clicked()
+            {
+                let all = app.items.clone().unwrap_or_default();
+                app.debloat_busy = true;
+                app.spawn(&ctx, move || {
+                    let mut b = Backup::load();
+                    let (ok, failed) = debloat::undo_last(&all, &mut b);
+                    Msg::DebloatChanged(Some(if failed == 0 {
+                        format!("Undid the last Apply: {ok} switches put back.")
+                    } else {
+                        format!("Undid {ok} switches; {failed} could not be put back.")
+                    }))
+                });
             }
             ui.add_space(8.0);
             let undo_n = app.backup.changes.len();
@@ -245,6 +302,36 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }));
     ui.add_space(14.0);
 
+    // what the last Apply measured, and anything that broke since
+    if let Some(last) = app.backup.applies.last().cloned() {
+        let broke = last
+            .latest()
+            .map(|now| debloat::problems(&last.before, now))
+            .unwrap_or_default();
+        if !broke.is_empty()
+            && notice(
+                ui,
+                DANGER,
+                "Something stopped working after the last Apply",
+                &broke.join(". "),
+                "Undo last Apply",
+                !busy,
+            )
+        {
+            let all = app.items.clone().unwrap_or_default();
+            app.debloat_busy = true;
+            app.spawn(&ctx, move || {
+                let mut b = Backup::load();
+                let (ok, _) = debloat::undo_last(&all, &mut b);
+                Msg::DebloatChanged(Some(format!(
+                    "Undid the last Apply: {ok} switches put back."
+                )))
+            });
+        }
+        before_after(ui, &last);
+        ui.add_space(14.0);
+    }
+
     if !mistakes.is_empty() {
         let names: Vec<String> = mistakes
             .iter()
@@ -259,46 +346,59 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let queued = mistakes
             .iter()
             .all(|i| app.debloat.want.get(&i.id) == Some(&false));
-        egui::Frame::new()
-            .fill(mix(SURFACE, WARN, 0.10))
-            .stroke(egui::Stroke::new(1.0, mix(BORDER, WARN, 0.6)))
-            .corner_radius(14)
-            .inner_margin(egui::Margin::same(16))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width((ui.available_width() - 190.0).max(200.0));
-                        ui.label(
-                            RichText::new(format!(
-                                "{} thing{} your PC needs {} switched off",
-                                mistakes.len(),
-                                if mistakes.len() == 1 { "" } else { "s" },
-                                if mistakes.len() == 1 { "is" } else { "are" },
-                            ))
-                            .size(14.5)
-                            .family(semibold())
-                            .color(WARN),
-                        );
-                        ui.label(dim(names.join(", ")));
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let label = if queued {
-                            "Queued: press Apply"
-                        } else {
-                            "Turn back on"
-                        };
-                        if button(ui, label, Tone::Primary, !queued && !busy).clicked() {
-                            for i in &mistakes {
-                                app.debloat.want.insert(i.id.clone(), false);
-                            }
-                        }
-                    });
-                });
-            });
-        ui.add_space(14.0);
+        let n = mistakes.len();
+        if notice(
+            ui,
+            WARN,
+            &format!(
+                "{n} thing{} your PC needs {} switched off",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "is" } else { "are" }
+            ),
+            &names.join(", "),
+            if queued {
+                "Queued: press Apply"
+            } else {
+                "Turn back on"
+            },
+            !queued && !busy,
+        ) {
+            for i in &mistakes {
+                app.debloat.want.insert(i.id.clone(), false);
+            }
+        }
     }
 
+    if !came_back.is_empty() {
+        let names: Vec<String> = came_back
+            .iter()
+            .map(|i| debloat::friendly(&i.title))
+            .collect();
+        let queued = came_back
+            .iter()
+            .all(|i| app.debloat.want.get(&i.id) == Some(&true));
+        let n = came_back.len();
+        if notice(
+            ui,
+            ACCENT,
+            &format!("{n} switch{} came back on", if n == 1 { "" } else { "es" }),
+            &format!(
+                "A Windows update or the app itself turned {} back on: {}",
+                if n == 1 { "it" } else { "them" },
+                names.join(", ")
+            ),
+            if queued {
+                "Queued: press Apply"
+            } else {
+                "Switch off again"
+            },
+            !queued && !busy,
+        ) {
+            for i in &came_back {
+                app.debloat.want.insert(i.id.clone(), true);
+            }
+        }
+    }
     // presets
     let gap = 10.0;
     let w = ((ui.available_width() - gap * 3.0) / 4.0).max(120.0);
@@ -321,17 +421,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             }
         }
-        app.debloat.remove = match i {
-            0 | 1 => app
-                .debloat
-                .apps
-                .iter()
-                .flatten()
-                .filter(|a| a.junk)
-                .map(|a| a.package.clone())
-                .collect(),
-            _ => HashSet::new(),
-        };
+        // removing apps startles people more than a switch: always picked by hand
+        app.debloat.remove = HashSet::new();
     }
     ui.add_space(16.0);
 
@@ -406,6 +497,8 @@ fn tweak_row(app: &mut App, ui: &mut Ui, item: &Item, busy: bool) {
                 }
                 if item.needed.is_some() {
                     pill(ui, "Needed", if item.optimized { WARN } else { REST });
+                } else if debloat::unknown(item) {
+                    pill(ui, "Unknown", FAINT);
                 } else if debloat::is_advanced(item) {
                     pill(ui, "Advanced", WARN);
                 } else {
@@ -424,6 +517,13 @@ fn tweak_row(app: &mut App, ui: &mut Ui, item: &Item, busy: bool) {
                 ),
                 Some(why) => (
                     format!("Your PC needs it for {why}. Rustle keeps it on."),
+                    FAINT,
+                ),
+                None if debloat::unknown(item) && !item.optimized => (
+                    format!(
+                        "Rustle does not know what this does. Switch it off only if you do. ({})",
+                        debloat::friendly(item.detail.lines().next().unwrap_or_default())
+                    ),
                     FAINT,
                 ),
                 None => (
@@ -578,3 +678,109 @@ fn app_tile(ui: &mut Ui, a: &BloatApp, ticked: bool, w: f32, busy: bool) -> bool
 }
 
 use debloat::preset_picks;
+
+/// A tinted notice with one action on the right. Returns true when the action is pressed.
+fn notice(
+    ui: &mut Ui,
+    color: egui::Color32,
+    head: &str,
+    body: &str,
+    action: &str,
+    enabled: bool,
+) -> bool {
+    let mut clicked = false;
+    egui::Frame::new()
+        .fill(mix(SURFACE, color, 0.10))
+        .stroke(Stroke::new(1.0, mix(BORDER, color, 0.6)))
+        .corner_radius(14)
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 210.0).max(200.0));
+                    ui.label(
+                        RichText::new(head)
+                            .size(14.5)
+                            .family(semibold())
+                            .color(color),
+                    );
+                    ui.label(dim(body));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    clicked = button(ui, action, Tone::Primary, enabled).clicked();
+                });
+            });
+        });
+    ui.add_space(14.0);
+    clicked
+}
+
+/// The last Apply in numbers: before, and the latest measurement after (after a restart
+/// once there has been one). Only what Windows can count; nothing is estimated.
+fn before_after(ui: &mut Ui, last: &debloat::ApplyRecord) {
+    let Some(now) = last.latest() else {
+        return;
+    };
+    let restarted = last.after_boot.is_some();
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            title(ui, "Last Apply, measured");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(dim(if restarted {
+                    "before → after a restart"
+                } else {
+                    "before → right after. Restart to measure startup."
+                }));
+            });
+        });
+        ui.add_space(8.0);
+        let b = &last.before;
+        let ms =
+            |v: Option<u64>| v.map_or("-".to_string(), |m| format!("{:.1} s", m as f64 / 1000.0));
+        let rows = [
+            (
+                "Apps starting with Windows",
+                b.startup_on.to_string(),
+                now.startup_on.to_string(),
+            ),
+            (
+                "Processes running",
+                b.processes.to_string(),
+                now.processes.to_string(),
+            ),
+            (
+                "RAM in use",
+                format!("{:.1} GB", b.ram_used_gb),
+                format!("{:.1} GB", now.ram_used_gb),
+            ),
+            (
+                "Last Windows start",
+                ms(b.boot_ms),
+                if restarted {
+                    ms(now.boot_ms)
+                } else {
+                    "after a restart".into()
+                },
+            ),
+        ];
+        ui.columns(rows.len(), |cols| {
+            for (c, (label, was, is)) in cols.iter_mut().zip(rows) {
+                c.label(RichText::new(label).size(12.0).color(FAINT));
+                c.label(
+                    RichText::new(format!("{was} → {is}"))
+                        .size(15.0)
+                        .family(semibold()),
+                );
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Processes and RAM move all the time; startup apps and Windows' own start time are the steady numbers.",
+            )
+            .size(11.5)
+            .color(FAINT),
+        );
+    });
+}
