@@ -51,6 +51,7 @@ pub enum Msg {
     Scan(Vec<Item>),
     /// A debloat change finished; optional message for the user.
     DebloatChanged(Option<String>),
+    Toast(String),
 }
 
 pub struct App {
@@ -149,7 +150,10 @@ fn cfg_mtime() -> Option<std::time::SystemTime> {
 /// watcher is still going, so it is stopped (which puts everything back) and started again.
 fn ensure_watcher(cfg: &Config) {
     let ours = env!("CARGO_PKG_VERSION");
-    if crate::watcher::is_running()
+    // a cargo build opened to test a page never replaces the installed watcher
+    let dev = crate::engine::install::is_dev_build(&crate::sys::system::exe_path());
+    if !dev
+        && crate::watcher::is_running()
         && crate::engine::status::Status::load().is_some_and(|s| s.running && s.version != ours)
     {
         crate::watcher::signal_stop();
@@ -178,6 +182,17 @@ impl App {
         if std::env::var_os("RUSTLE_NO_ELEVATE").is_none() {
             let c = cfg.clone();
             std::thread::spawn(move || ensure_watcher(&c));
+            // the first look after a restart that followed a Debloat Apply
+            let tx2 = tx.clone();
+            std::thread::spawn(move || {
+                let broke = crate::debloat::check_after_boot();
+                if !broke.is_empty() {
+                    let _ = tx2.send(Msg::Toast(format!(
+                        "After the restart: {}. Debloat can undo the last Apply.",
+                        broke.join("; ")
+                    )));
+                }
+            });
         }
         App {
             // RUSTLE_PAGE=memory|debloat|settings|lists opens on that page (handy for screenshots).
@@ -359,7 +374,9 @@ impl App {
                 Msg::Scan(items) => {
                     self.items = Some(items);
                     self.scanning = false;
+                    self.backup = Backup::load();
                 }
+                Msg::Toast(text) => self.toast(text),
                 Msg::DebloatChanged(note) => {
                     self.debloat.applied();
                     if let Some(n) = note {

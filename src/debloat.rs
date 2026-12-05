@@ -190,6 +190,53 @@ const PERSONAL: &[&str] = &[
     "backup",
 ];
 
+/// Background update tasks Rustle knows are safe to switch off: each app still updates itself
+/// when you open it. Only these are ever suggested; a task that merely looks like one is shown
+/// as unknown and left for the user to decide.
+const KNOWN_TASKS: &[&str] = &[
+    "googleupdate",
+    "googleupdater",
+    "microsoftedgeupdate",
+    "bravesoftwareupdate",
+    "nvdriverupdatecheck",
+    "nvidia app selfupdate",
+    "amd install manager",
+    "asus update checker",
+    "adobe acrobat update",
+    "opera scheduled autoupdate",
+    "opera gx scheduled autoupdate",
+    "firefox background update",
+    "windhawkupdatetask",
+];
+
+/// Startup entries Rustle knows nobody needs at sign-in (the app still opens when started).
+const KNOWN_STARTUP: &[&str] = &[
+    "microsoftedgeautolaunch",
+    "microsoftcopilotautolaunch",
+    "ituneshelper",
+    "startauep",
+    "bravesoftware update",
+    "googleupdate",
+    "googleupdater",
+    "adobearm",
+    "adobeaamupdater",
+    "jusched",
+    "opera browser assistant",
+];
+
+fn known(list: &[&str], title: &str, detail: &str) -> bool {
+    let text = format!("{title} {detail}").to_ascii_lowercase();
+    list.iter().any(|k| text.contains(k))
+}
+
+/// A background task Rustle found by its name but cannot vouch for: shown, never suggested.
+pub fn unknown(item: &Item) -> bool {
+    item.category == Category::Tasks
+        && !item.recommended
+        && item.needed.is_none()
+        && !personal(&item.title, &item.detail)
+}
+
 /// A VPN, password manager or file sync: never suggested off.
 pub fn personal(title: &str, detail: &str) -> bool {
     let text = format!("{title} {detail}").to_ascii_lowercase();
@@ -240,6 +287,162 @@ pub struct Change {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Backup {
     pub changes: Vec<Change>,
+    /// Each Apply, newest last (at most 10): what it switched, and the PC before and after.
+    #[serde(default)]
+    pub applies: Vec<ApplyRecord>,
+}
+
+/// What can be measured about the PC, before an Apply and after it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Vitals {
+    pub at: u64,
+    pub processes: usize,
+    pub ram_used_gb: f64,
+    pub startup_on: usize,
+    /// When Windows last started (unix seconds), and how long that start took (ms) by
+    /// Windows' own boot log; None where it could not be read.
+    pub booted_at: u64,
+    pub boot_ms: Option<u64>,
+    /// Health: connected network adapters, Windows Audio running, sign-in services allowed.
+    pub adapters_up: Option<u32>,
+    pub audio_running: Option<bool>,
+    pub sign_in_ok: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ApplyRecord {
+    pub at: u64,
+    /// Ids switched off, and switched back on.
+    pub off: Vec<String>,
+    pub on: Vec<String>,
+    pub before: Vitals,
+    pub after: Option<Vitals>,
+    /// Measured once after the next restart.
+    #[serde(default)]
+    pub after_boot: Option<Vitals>,
+}
+
+impl ApplyRecord {
+    /// The latest measurement after this Apply.
+    pub fn latest(&self) -> Option<&Vitals> {
+        self.after_boot.as_ref().or(self.after.as_ref())
+    }
+}
+
+/// What broke since `before`, in plain words. Only what Rustle can see and could have caused.
+pub fn problems(before: &Vitals, now: &Vitals) -> Vec<String> {
+    let mut out = Vec::new();
+    if !now.sign_in_ok {
+        out.push("A Windows sign-in service (PIN, Windows Hello) is switched off".to_string());
+    }
+    if before.adapters_up.unwrap_or(0) > 0 && now.adapters_up == Some(0) {
+        out.push("No network adapter is connected, and one was before".to_string());
+    }
+    if before.audio_running == Some(true) && now.audio_running == Some(false) {
+        out.push("Windows Audio is not running, and it was before".to_string());
+    }
+    out
+}
+
+/// Services Windows needs to sign you in: Rustle reports it if any is disabled.
+const SIGN_IN_SERVICES: &[&str] = &["NgcSvc", "NgcCtnrSvc", "VaultSvc", "KeyIso", "WbioSrvc"];
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Measure the PC now. Takes about a second (one PowerShell call).
+pub fn vitals() -> Vitals {
+    let script = "$e = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Diagnostics-Performance/Operational'; Id=100} -MaxEvents 1 -ErrorAction SilentlyContinue; \
+         $b = $null; if ($e) { $b = ([xml]$e.ToXml()).Event.EventData.Data | Where-Object Name -eq 'BootTime' | ForEach-Object { [long]$_.'#text' } }; \
+         $a = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up').Count; \
+         $s = (Get-Service Audiosrv -ErrorAction SilentlyContinue).Status -eq 'Running'; \
+         $t = ([DateTimeOffset](Get-CimInstance Win32_OperatingSystem).LastBootUpTime).ToUnixTimeSeconds(); \
+         @{boot=$b; adapters=$a; audio=$s; booted=$t} | ConvertTo-Json -Compress";
+    let v: serde_json::Value = system::powershell(script)
+        .and_then(|o| {
+            serde_json::from_slice(String::from_utf8_lossy(&o.stdout).trim().as_bytes()).ok()
+        })
+        .unwrap_or_default();
+    let mem = crate::sys::memory::info();
+    Vitals {
+        at: now_secs(),
+        processes: process::snapshot().len(),
+        ram_used_gb: mem.total_gb - mem.free_gb,
+        startup_on: startup_items().iter().filter(|i| !i.optimized).count(),
+        booted_at: v["booted"].as_u64().unwrap_or(0),
+        boot_ms: v["boot"].as_u64(),
+        adapters_up: v["adapters"].as_u64().map(|n| n as u32),
+        audio_running: v["audio"].as_bool(),
+        sign_in_ok: SIGN_IN_SERVICES
+            .iter()
+            .all(|s| service_start(s).is_none_or(|(start, _, _)| start != 4)),
+    }
+}
+
+impl Backup {
+    /// Remember one Apply; keeps the last 10.
+    pub fn record_apply(&mut self, record: ApplyRecord) {
+        self.applies.push(record);
+        let extra = self.applies.len().saturating_sub(10);
+        self.applies.drain(..extra);
+    }
+}
+
+/// After a restart that came after the last Apply, measure once more. Returns what broke.
+pub fn check_after_boot() -> Vec<String> {
+    let mut b = Backup::load();
+    let Some(last) = b.applies.last() else {
+        return Vec::new();
+    };
+    if last.after_boot.is_some() {
+        return Vec::new();
+    }
+    let now = vitals();
+    if now.booted_at <= last.at {
+        return Vec::new();
+    }
+    let found = problems(&last.before, &now);
+    if let Some(last) = b.applies.last_mut() {
+        last.after_boot = Some(now);
+    }
+    b.save();
+    found
+}
+
+/// Put back what the last Apply changed: its switched-off items from their recorded values,
+/// its switched-on items off again. `items` is a fresh scan.
+pub fn undo_last(items: &[Item], backup: &mut Backup) -> (usize, usize) {
+    let Some(last) = backup.applies.pop() else {
+        return (0, 0);
+    };
+    let (mut ok, mut failed) = (0, 0);
+    for id in &last.off {
+        let r = match backup.changes.iter().position(|c| &c.id == id) {
+            Some(i) => {
+                let c = backup.changes.remove(i);
+                apply_undo(&c.undo)
+            }
+            None => match items.iter().find(|i| &i.id == id) {
+                Some(item) => revert(item, backup),
+                None => Ok(()),
+            },
+        };
+        if r.is_ok() { ok += 1 } else { failed += 1 }
+    }
+    for id in &last.on {
+        if let Some(item) = items.iter().find(|i| &i.id == id) {
+            if optimize(item, backup).is_ok() {
+                ok += 1
+            } else {
+                failed += 1
+            }
+        }
+    }
+    backup.save();
+    (ok, failed)
 }
 
 fn backup_path() -> PathBuf {
@@ -447,7 +650,7 @@ fn scan_startup(items: &mut Vec<Item>) {
                 detail: cmd.trim_matches('"').to_string(),
                 recommended: needed.is_none()
                     && !personal(&name, &cmd)
-                    && (looks_noisy(&name) || looks_noisy(&cmd)),
+                    && known(KNOWN_STARTUP, &name, &cmd),
                 optimized: approved_disabled(hive, &approved, &name),
                 needed,
                 kind: Kind::Startup {
@@ -485,7 +688,7 @@ fn scan_startup(items: &mut Vec<Item>) {
                 detail: e.path().display().to_string(),
                 recommended: needed.is_none()
                     && !personal(&name, &e.path().display().to_string())
-                    && looks_noisy(&name),
+                    && known(KNOWN_STARTUP, &name, &e.path().display().to_string()),
                 optimized: approved_disabled(hive, &approved, &name),
                 needed,
                 kind: Kind::Startup {
@@ -530,7 +733,9 @@ fn scan_tasks(items: &mut Vec<Item>) {
             category: Category::Tasks,
             title: short,
             detail: path.clone(),
-            recommended: needed_for(name, &path).is_none() && !personal(name, &path),
+            recommended: needed_for(name, &path).is_none()
+                && !personal(name, &path)
+                && known(KNOWN_TASKS, name, &path),
             optimized: t["State"].as_i64() == Some(1),
             needed: needed_for(name, &path),
             kind: Kind::Task { path },
@@ -623,7 +828,8 @@ fn tweak(id: &str, category: Category, title: &str, detail: &str, sets: Vec<Dwor
         category,
         title: title.into(),
         detail: detail.into(),
-        recommended: true,
+        // Advanced tweaks with a real cost are never suggested, only offered
+        recommended: in_preset(id, Preset::Gaming),
         optimized,
         kind: Kind::Dwords { sets },
         needed: None,
@@ -881,6 +1087,134 @@ fn scan_tweaks(items: &mut Vec<Item>) {
             2,
         )],
     ));
+
+    // From Raphire's Win11Debloat (MIT): the leftovers WinUtil's list does not cover.
+    let adv = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    items.push(tweak(
+        "tweak:moreads",
+        Category::Windows,
+        "More tips and offers",
+        "No more \"finish setting up\" nags, Microsoft 365 offers in Settings, suggestion pop-ups or OneDrive ads in File Explorer.",
+        vec![
+            set(cu, CDM, "SubscribedContent-310093Enabled", 0),
+            set(cu, CDM, "SubscribedContent-338393Enabled", 0),
+            set(cu, CDM, "SubscribedContent-353696Enabled", 0),
+            set(cu, CDM, "SubscribedContent-353698Enabled", 0),
+            set(
+                cu,
+                r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested",
+                "Enabled",
+                0,
+            ),
+            set(
+                cu,
+                r"Software\Microsoft\Windows\CurrentVersion\SystemSettings\AccountNotifications",
+                "EnableAccountNotifications",
+                0,
+            ),
+            set(cu, adv, "ShowSyncProviderNotifications", 0),
+            set(
+                lm,
+                &format!(r"{POL}\CloudContent"),
+                "DisableConsumerAccountStateContent",
+                1,
+            ),
+        ],
+    ));
+    const EDGE: &str = r"SOFTWARE\Policies\Microsoft\Edge";
+    items.push(tweak(
+        "tweak:edgeads",
+        Category::Windows,
+        "Ads and nags in Edge",
+        "No shopping pop-ups, Rewards, sponsored news or \"make Edge your default\" prompts. Edge then says it is managed by your organization: that is these settings.",
+        vec![
+            set(lm, EDGE, "EdgeShoppingAssistantEnabled", 0),
+            set(lm, EDGE, "ShowMicrosoftRewards", 0),
+            set(lm, EDGE, "ShowRecommendationsEnabled", 0),
+            set(lm, EDGE, "SpotlightExperiencesAndRecommendationsEnabled", 0),
+            set(lm, EDGE, "NewTabPageContentEnabled", 0),
+            set(lm, EDGE, "HideFirstRunExperience", 1),
+            set(lm, EDGE, "DefaultBrowserSettingsCampaignEnabled", 0),
+            set(lm, EDGE, "WalletDonationEnabled", 0),
+            set(lm, EDGE, "ShowAcrobatSubscriptionButton", 0),
+        ],
+    ));
+    // online speech stays: Windows voice typing (Win+H) needs it
+    items.push(tweak(
+        "tweak:typing",
+        Category::Privacy,
+        "Typing, contacts and Edge diagnostics",
+        "What you type, your contacts and your Edge browsing stop being sent to Microsoft to train its services.",
+        vec![
+            set(cu, r"Software\Microsoft\Input\TIPC", "Enabled", 0),
+            set(
+                cu,
+                r"Software\Microsoft\InputPersonalization\TrainedDataStore",
+                "HarvestContacts",
+                0,
+            ),
+            set(lm, EDGE, "DiagnosticData", 0),
+            set(lm, EDGE, "PersonalizationReportingEnabled", 0),
+        ],
+    ));
+
+    // Advanced: each one is a trade, explained, and no preset takes it.
+    items.push(tweak(
+        "tweak:faststartup",
+        Category::Windows,
+        "Fast Startup off",
+        "Shut down really shuts down, so driver and update problems clear without a restart. Starting from off takes a few seconds longer.",
+        vec![set(
+            lm,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Power",
+            "HiberbootEnabled",
+            0,
+        )],
+    ));
+    items.push(tweak(
+        "tweak:startupdelay",
+        Category::Windows,
+        "Startup apps without the wait",
+        "Apps that start with Windows open at once instead of after a pause. The first seconds after sign-in get busier.",
+        vec![
+            set(
+                cu,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize",
+                "Startupdelayinmsec",
+                0,
+            ),
+            set(
+                cu,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize",
+                "WaitForIdleState",
+                0,
+            ),
+        ],
+    ));
+    items.push(tweak(
+        "tweak:hags",
+        Category::Gaming,
+        "Hardware GPU scheduling",
+        "The graphics card plans its own work: smoother in many games, worse in a few. Works after a restart, on recent GPUs only.",
+        vec![set(
+            lm,
+            r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+            "HwSchMode",
+            2,
+        )],
+    ));
+    items.push(tweak(
+        "tweak:location",
+        Category::Privacy,
+        "Location",
+        "Windows and apps stop using where you are. Weather, maps, Find my device and setting the time zone by itself stop working.",
+        vec![set(
+            lm,
+            &format!(r"{POL}\LocationAndSensors"),
+            "DisableLocation",
+            1,
+        )],
+    ));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -900,6 +1234,9 @@ const MINIMAL: &[&str] = &[
 ];
 /// Safe for everyone: privacy, ads, nags (WinUtil's Standard, minus its temp cleanup).
 const RECOMMENDED: &[&str] = &[
+    "tweak:moreads",
+    "tweak:edgeads",
+    "tweak:typing",
     "tweak:telemetry",
     "tweak:activity",
     "tweak:copilot",
@@ -916,7 +1253,14 @@ const GAMING: &[&str] = &[
     "tweak:visualfx",
 ];
 /// Changes how the PC looks or behaves, not only what it sends or shows.
-const ADVANCED: &[&str] = &["tweak:visualfx", "tweak:bgapps"];
+const ADVANCED: &[&str] = &[
+    "tweak:visualfx",
+    "tweak:bgapps",
+    "tweak:faststartup",
+    "tweak:startupdelay",
+    "tweak:hags",
+    "tweak:location",
+];
 
 pub fn in_preset(id: &str, p: Preset) -> bool {
     let minimal = MINIMAL.contains(&id);
@@ -1290,9 +1634,119 @@ mod tests {
                     old: None,
                 },
             }],
+            applies: vec![],
         };
         let back: Backup = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
         assert_eq!(back.changes[0].undo, b.changes[0].undo);
+        // a backup written before Apply records existed still loads
+        let old: Backup = serde_json::from_str(r#"{"changes":[]}"#).unwrap();
+        assert!(old.applies.is_empty());
+    }
+
+    #[test]
+    fn only_known_updaters_and_startup_junk_are_suggested() {
+        for t in [
+            "BraveSoftwareUpdateTaskUserS-1-5-21-1-2-3-1001Core{85CCEB8D}",
+            "NvDriverUpdateCheckDaily_{B2FE1952}",
+            "MicrosoftEdgeUpdateTaskMachineUA{8248BE96}",
+            "GoogleUpdaterTaskSystem159.0.8140.0{8EBAC1AE}",
+            "AMD Install Manager - Check For Updates",
+            "ASUS Update Checker 2.0",
+        ] {
+            assert!(known(KNOWN_TASKS, t, ""), "{t}");
+        }
+        // looks like an updater by its name, but Rustle cannot vouch for it
+        assert!(!known(
+            KNOWN_TASKS,
+            "ModifyLinkUpdate",
+            r"\ModifyLinkUpdate"
+        ));
+        assert!(!known(KNOWN_TASKS, "GHelper", r"\GHelper"));
+        assert!(known(
+            KNOWN_STARTUP,
+            "MicrosoftEdgeAutoLaunch_2104",
+            "msedge.exe"
+        ));
+        assert!(known(
+            KNOWN_STARTUP,
+            "iTunesHelper",
+            r"C:\iTunes\iTunesHelper.exe"
+        ));
+        // "watcher" and "daemon" no longer make an app look like junk
+        assert!(!known(
+            KNOWN_STARTUP,
+            "MCHOSE HUB Watcher",
+            r"C:\MCHOSE\Hub.exe"
+        ));
+        assert!(!known(
+            KNOWN_STARTUP,
+            "Sideloadly Daemon",
+            r"C:\Sideloadly\daemon.exe"
+        ));
+    }
+
+    #[test]
+    fn unknown_tasks_are_flagged_not_suggested() {
+        let mut t = item("task:\\ModifyLinkUpdate", Category::Tasks, false, false);
+        t.title = "ModifyLinkUpdate".into();
+        assert!(unknown(&t));
+        assert!(!preset_picks(&t, Preset::Gaming));
+        t.needed = Some("battery and fan control");
+        assert!(!unknown(&t), "needed, not unknown");
+    }
+
+    fn vit(adapters: u32, audio: bool, sign_in: bool) -> Vitals {
+        Vitals {
+            adapters_up: Some(adapters),
+            audio_running: Some(audio),
+            sign_in_ok: sign_in,
+            ..Vitals::default()
+        }
+    }
+
+    #[test]
+    fn problems_name_only_what_broke() {
+        let ok = vit(1, true, true);
+        assert!(problems(&ok, &ok).is_empty());
+        assert_eq!(problems(&ok, &vit(0, true, true)).len(), 1, "network gone");
+        assert_eq!(
+            problems(&ok, &vit(1, false, true)).len(),
+            1,
+            "audio stopped"
+        );
+        assert_eq!(problems(&ok, &vit(1, true, false)).len(), 1, "sign-in off");
+        // no network before either: nothing Rustle broke
+        assert!(problems(&vit(0, false, true), &vit(0, false, true)).is_empty());
+    }
+
+    #[test]
+    fn apply_history_keeps_the_last_ten() {
+        let mut b = Backup::default();
+        for at in 0..15 {
+            b.record_apply(ApplyRecord {
+                at,
+                ..ApplyRecord::default()
+            });
+        }
+        assert_eq!(b.applies.len(), 10);
+        assert_eq!(b.applies[0].at, 5);
+        assert_eq!(b.applies.last().unwrap().at, 14);
+    }
+
+    #[test]
+    fn advanced_tweaks_are_in_no_preset() {
+        for id in [
+            "tweak:faststartup",
+            "tweak:startupdelay",
+            "tweak:hags",
+            "tweak:location",
+        ] {
+            for p in [Preset::Minimal, Preset::Recommended, Preset::Gaming] {
+                assert!(!in_preset(id, p), "{id}");
+            }
+        }
+        assert!(in_preset("tweak:moreads", Preset::Recommended));
+        assert!(in_preset("tweak:edgeads", Preset::Recommended));
     }
 
     #[test]
@@ -1458,7 +1912,8 @@ mod tests {
             "credential provider",
             "winlogon",
             "\\lsa",
-            "power",
+            "powerschemes",
+            "powersettings",
             "battery",
             "\\services\\",
             "class\\{",
@@ -1488,6 +1943,7 @@ mod tests {
                 (Some(_), true) => "OFF BY MISTAKE",
                 (Some(_), false) => "kept",
                 (None, _) if i.recommended && !i.optimized => "suggested off",
+                (None, false) if unknown(&i) => "unknown",
                 _ => continue,
             };
             println!(
