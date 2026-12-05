@@ -1,5 +1,6 @@
 //! The window. Opened on demand; closing it frees its memory while the watcher keeps
 //! running in the tray.
+mod boost;
 mod clean;
 mod debloat;
 mod disk;
@@ -53,6 +54,9 @@ pub struct App {
     page: Page,
     cfg: Config,
     status: Option<Status>,
+    /// The game mode card while it plays, and the mode it last saw (None before the first look).
+    boost: Option<boost::Boost>,
+    seen_mode: Option<Mode>,
     status_at: Instant,
     /// What the user just asked for, shown at once until the watcher's status agrees (or 4 s).
     pending_mode: Option<(Mode, Instant)>,
@@ -161,6 +165,16 @@ impl App {
             },
             cfg,
             status: Status::load(),
+            // RUSTLE_BOOST=enter|leave plays the game mode card at start (screenshots, tuning)
+            boost: match std::env::var("RUSTLE_BOOST").as_deref() {
+                Ok("enter") => Some(boost::Boost::enter(
+                    "Roblox",
+                    boost::enter_steps(&Config::load(), &Status::load().unwrap_or_default()),
+                )),
+                Ok("leave") => Some(boost::Boost::leave(boost::leave_steps(&Config::load()))),
+                _ => None,
+            },
+            seen_mode: None,
             status_at: Instant::now(),
             pending_mode: None,
             pending_phase: Vec::new(),
@@ -294,6 +308,7 @@ impl App {
             self.status_at = Instant::now();
             self.status = Status::load();
             self.overlay_pending();
+            self.watch_mode();
         }
         ctx.request_repaint_after(every);
     }
@@ -743,10 +758,35 @@ impl eframe::App for App {
             overview::end_task_modal(self, &ctx);
         }
         self.show_toast(&ctx);
+        if let Some(b) = &self.boost
+            && !b.show(&ctx)
+        {
+            self.boost = None;
+        }
     }
 }
 
 impl App {
+    /// Play the game mode card when the mode flips (not for the mode found at start).
+    fn watch_mode(&mut self) {
+        let Some(st) = &self.status else { return };
+        let now = st.mode;
+        match self.seen_mode {
+            Some(Mode::Everyday) if now == Mode::Game => {
+                let game = st.games.first().map(|g| g.name.clone()).unwrap_or_default();
+                self.boost = Some(boost::Boost::enter(
+                    &game,
+                    boost::enter_steps(&self.cfg, st),
+                ));
+            }
+            Some(Mode::Game) if now == Mode::Everyday => {
+                self.boost = Some(boost::Boost::leave(boost::leave_steps(&self.cfg)));
+            }
+            _ => {}
+        }
+        self.seen_mode = Some(now);
+    }
+
     fn show_toast(&mut self, ctx: &egui::Context) {
         let Some((text, at)) = &self.toast else {
             return;

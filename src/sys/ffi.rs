@@ -475,6 +475,12 @@ unsafe extern "system" {
     pub fn FindWindowW(class: *const u16, title: *const u16) -> HWND;
     pub fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
     pub fn GetSystemMetrics(index: i32) -> i32;
+    pub fn SystemParametersInfoW(
+        action: u32,
+        param: u32,
+        out: *mut core::ffi::c_void,
+        win_ini: u32,
+    ) -> BOOL;
     pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
     pub fn GetWindowLongW(hwnd: HWND, index: i32) -> i32;
     pub fn MonitorFromWindow(hwnd: HWND, flags: u32) -> isize;
