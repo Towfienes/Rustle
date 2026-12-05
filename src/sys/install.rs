@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Rustle installs itself on first run: it copies its exe to %LOCALAPPDATA%\Programs\Rustle,
 //! adds a Start menu shortcut and an entry in Windows' "Installed apps" list (HKCU, no admin).
 //! Removing it from that list runs `Rustle.exe --uninstall`, which shows the farewell window

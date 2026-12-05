@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Files the watcher shares with the window: a live status and a crash-safe session record.
 use super::brain::{Phase, RestLevel};
 use super::games::{GameSource, Mode};

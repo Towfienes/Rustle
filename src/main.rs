@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Rustle: a gaming mode for Windows that rests idle apps instead of killing your work.
 //!
 //! One executable, four roles:

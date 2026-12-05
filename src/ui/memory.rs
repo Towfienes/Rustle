@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Memory: where RAM goes, as two shelves. Awake apps on top, what Rustle rested below; a
 //! row's bar is its RAM and glides when the number moves.
 use super::monitor::{AppRow, Kind, Snapshot};

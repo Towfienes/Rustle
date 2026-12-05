@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! The farewell window: what someone sees after choosing Uninstall on Rustle in Windows'
 //! "Installed apps". A quiet goodbye, a line of what Rustle did for them (measured history),
 //! then every clean-up step ticks off as it really finishes, and Rustle deletes itself

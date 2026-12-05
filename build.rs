@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 // Renders the crescent mark into a multi-size .ico and embeds it, with the
 // manifest and version info, into Rustle.exe.
 include!("src/art.rs");
@@ -60,7 +62,10 @@ fn main() {
             "Rustle - idle apps rest, your game gets the RAM",
         );
         res.set("CompanyName", "Lamng");
-        res.set("LegalCopyright", "MIT License, Lamng");
+        res.set(
+            "LegalCopyright",
+            "Copyright (C) 2026 Lamng Ngo. GPL-3.0-or-later.",
+        );
         res.compile().expect("embedding Windows resources");
     }
 }

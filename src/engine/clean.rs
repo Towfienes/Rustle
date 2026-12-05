@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! What Clean may delete, decided without touching the disk. Every path is checked here
 //! again right before anything is removed; the tests below are the hard rules.
 //!

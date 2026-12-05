@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 use super::theme::*;
 use super::{App, Page};
 use crate::config::Config;
@@ -324,6 +326,34 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         } else {
             "Task is not installed."
         }));
+    });
+    ui.add_space(12.0);
+
+    // the Appropriate Legal Notices of GPL section 5(d), and the credit NOTICE asks to keep
+    card(ui, |ui| {
+        use crate::engine::install::{LICENSE_URL, REPO_URL};
+        title(ui, "About");
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(format!(
+                "Rustle {} · Made by Lamng",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .family(semibold()),
+        );
+        ui.label(dim(
+            "Copyright (C) 2026 Lamng Ngo. Rustle is free software: you may share and change it \
+             under the GNU GPL, version 3 or later. It comes with no warranty.",
+        ));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if button(ui, "Source code", Tone::Quiet, true).clicked() {
+                system::shell_open("open", REPO_URL, "");
+            }
+            if button(ui, "License", Tone::Quiet, true).clicked() {
+                system::shell_open("open", LICENSE_URL, "");
+            }
+        });
     });
     ui.add_space(12.0);
 
