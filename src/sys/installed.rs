@@ -14,6 +14,55 @@ pub struct InstalledApp {
     /// Unix seconds of the last run Windows saw (Prefetch); None when unknown.
     pub last_used: Option<u64>,
     pub uninstall: String,
+    /// Where the app is registered, to see when its uninstaller has finished.
+    pub key: RegRef,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct RegRef {
+    pub user: bool,
+    pub wow32: bool,
+    pub sub: String,
+}
+
+/// How to start an app's uninstaller, parsed from its UninstallString.
+#[derive(Debug, PartialEq)]
+pub enum Launch {
+    /// Windows Installer: `msiexec /x {code}`. The registry often says `/I{code}`, which opens
+    /// the repair screen instead of removing the app.
+    Msi(String),
+    /// A program and its arguments, passed on exactly as the app wrote them.
+    Exe { program: String, args: String },
+}
+
+/// Parse an UninstallString. Handles quoted paths, unquoted paths with spaces up to `.exe`,
+/// and MsiExec in any letter case.
+pub fn parse_uninstall(s: &str) -> Option<Launch> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("msiexec") || lower.contains("\\msiexec.exe") {
+        if let (Some(a), Some(b)) = (s.find('{'), s.find('}'))
+            && a < b
+        {
+            return Some(Launch::Msi(s[a..=b].to_string()));
+        }
+    }
+    let (program, args) = if let Some(rest) = s.strip_prefix('"') {
+        let end = rest.find('"')?;
+        (rest[..end].to_string(), rest[end + 1..].trim().to_string())
+    } else if let Some(i) = lower.find(".exe") {
+        let end = i + 4;
+        (s[..end].to_string(), s[end..].trim().to_string())
+    } else {
+        match s.split_once(' ') {
+            Some((p, a)) => (p.to_string(), a.trim().to_string()),
+            None => (s.to_string(), String::new()),
+        }
+    };
+    (!program.is_empty()).then_some(Launch::Exe { program, args })
 }
 
 /// Names that are parts of Windows or of other apps; removing them breaks things.
@@ -130,17 +179,29 @@ pub fn list() -> (Vec<InstalledApp>, bool) {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
     let roots = [
-        hklm.open_subkey_with_flags(path, KEY_READ),
-        hklm.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_32KEY),
-        hkcu.open_subkey_with_flags(path, KEY_READ),
+        (hklm.open_subkey_with_flags(path, KEY_READ), false, false),
+        (
+            hklm.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_32KEY),
+            false,
+            true,
+        ),
+        (hkcu.open_subkey_with_flags(path, KEY_READ), true, false),
     ];
     let mut apps: Vec<InstalledApp> = Vec::new();
-    for root in roots.into_iter().flatten() {
+    for (root, user_root, wow32) in roots {
+        let Ok(root) = root else {
+            continue;
+        };
         for sub in root.enum_keys().flatten() {
             let Ok(k) = root.open_subkey(&sub) else {
                 continue;
             };
             let s = |n: &str| k.get_value::<String, _>(n).unwrap_or_default();
+            let key = RegRef {
+                user: user_root,
+                wow32,
+                sub: format!(r"{path}\{sub}"),
+            };
             let name = s("DisplayName");
             let uninstall = s("UninstallString");
             let system = k.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1;
@@ -168,6 +229,7 @@ pub fn list() -> (Vec<InstalledApp>, bool) {
                 bytes: kb * 1024,
                 last_used,
                 uninstall,
+                key,
             });
         }
     }
@@ -176,16 +238,52 @@ pub fn list() -> (Vec<InstalledApp>, bool) {
     (apps, known)
 }
 
-/// Start the app's own uninstaller; the user finishes it in that window.
-pub fn uninstall(app: &InstalledApp) -> bool {
-    let cmd = app.uninstall.trim();
-    if cmd.is_empty() {
-        return false;
+/// Still registered as installed? Turns false once the app's uninstaller has finished.
+pub fn still_installed(app: &InstalledApp) -> bool {
+    let hive = RegKey::predef(if app.key.user {
+        HKEY_CURRENT_USER
+    } else {
+        HKEY_LOCAL_MACHINE
+    });
+    let flags = if app.key.wow32 {
+        KEY_READ | KEY_WOW64_32KEY
+    } else {
+        KEY_READ
+    };
+    hive.open_subkey_with_flags(&app.key.sub, flags).is_ok()
+}
+
+/// Start the app's own uninstaller; the user finishes it in that window. Err says why not.
+pub fn uninstall(app: &InstalledApp) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let launch = parse_uninstall(&app.uninstall).ok_or("it has no uninstaller")?;
+    // let the uninstaller's window come to the front instead of opening behind Rustle
+    unsafe { crate::sys::ffi::AllowSetForegroundWindow(u32::MAX) };
+    let (program, args) = match &launch {
+        Launch::Msi(code) => ("msiexec.exe".to_string(), format!("/x {code}")),
+        Launch::Exe { program, args } => (program.clone(), args.clone()),
+    };
+    let mut cmd = std::process::Command::new(&program);
+    if !args.is_empty() {
+        cmd.raw_arg(&args);
     }
-    std::process::Command::new("cmd.exe")
-        .args(["/c", cmd])
-        .spawn()
-        .is_ok()
+    match cmd.spawn() {
+        Ok(_) => Ok(()),
+        // ERROR_ELEVATION_REQUIRED: the uninstaller asks for admin; let Windows show UAC
+        Err(e) if e.raw_os_error() == Some(740) => {
+            if crate::sys::system::shell_open("runas", &program, &args) {
+                Ok(())
+            } else {
+                Err("Windows did not start its uninstaller".into())
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // the uninstaller file is gone: Windows' own list can still remove the entry
+            crate::sys::system::shell_open("open", "ms-settings:appsfeatures", "");
+            Err("its uninstaller is missing, so Windows Settings is open instead".into())
+        }
+        Err(e) => Err(format!("Windows said: {e}")),
+    }
 }
 
 #[cfg(test)]
@@ -199,7 +297,50 @@ mod tests {
             bytes,
             last_used: last,
             uninstall: "x".into(),
+            key: RegRef::default(),
         }
+    }
+
+    #[test]
+    fn uninstall_strings() {
+        let exe = |p: &str, a: &str| {
+            Some(Launch::Exe {
+                program: p.into(),
+                args: a.into(),
+            })
+        };
+        assert_eq!(
+            parse_uninstall(r#""C:\Program Files\MCHOSE HUB\Uninstall MCHOSE HUB.exe" /allusers"#),
+            exe(
+                r"C:\Program Files\MCHOSE HUB\Uninstall MCHOSE HUB.exe",
+                "/allusers"
+            )
+        );
+        assert_eq!(
+            parse_uninstall(r#""C:\Program Files\Git\unins001.exe""#),
+            exe(r"C:\Program Files\Git\unins001.exe", "")
+        );
+        // /I opens repair: Rustle always removes with /x
+        assert_eq!(
+            parse_uninstall("MsiExec.exe /I{576FBCF8-5890-468B-B3E8-0D127654ADAE}"),
+            Some(Launch::Msi("{576FBCF8-5890-468B-B3E8-0D127654ADAE}".into()))
+        );
+        assert_eq!(
+            parse_uninstall(
+                r"C:\Windows\System32\msiexec.exe /X{BCCBDF6A-9448-4838-944B-2CB9539D572E}"
+            ),
+            Some(Launch::Msi("{BCCBDF6A-9448-4838-944B-2CB9539D572E}".into()))
+        );
+        assert_eq!(
+            parse_uninstall(r"C:\Program Files\Old App\uninst.exe /S"),
+            exe(r"C:\Program Files\Old App\uninst.exe", "/S")
+        );
+        assert_eq!(
+            parse_uninstall("winget uninstall --product-code Gitleaks.Gitleaks"),
+            exe("winget", "uninstall --product-code Gitleaks.Gitleaks")
+        );
+        assert_eq!(parse_uninstall("   "), None);
+        assert_eq!(parse_uninstall(r#""C:\broken"#), None);
     }
 
     #[test]

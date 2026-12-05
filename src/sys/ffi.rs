@@ -413,6 +413,7 @@ pub const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    pub fn AllowSetForegroundWindow(pid: u32) -> BOOL;
     pub fn RegisterClassExW(wc: *const WNDCLASSEXW) -> u16;
     pub fn CreateWindowExW(
         ex_style: u32,
