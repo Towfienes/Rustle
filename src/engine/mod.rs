@@ -6,6 +6,7 @@ pub mod command;
 pub mod disk;
 pub mod games;
 pub mod history;
+pub mod ram;
 pub mod session;
 pub mod status;
 pub mod treemap;

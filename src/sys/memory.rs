@@ -91,6 +91,12 @@ fn memory_list_command(cmd: i32) -> bool {
     }
 }
 
+/// Write trimmed, dirty pages out so they count as free at once instead of trickling out
+/// over the next seconds. Keeps the file cache. Needs admin.
+pub fn flush_modified() -> bool {
+    memory_list_command(MEMORY_FLUSH_MODIFIED_LIST)
+}
+
 /// Write dirty pages out, then drop the file cache (standby list). Needs admin.
 pub fn purge_standby() -> bool {
     let a = memory_list_command(MEMORY_FLUSH_MODIFIED_LIST);

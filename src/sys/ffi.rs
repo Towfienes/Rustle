@@ -110,6 +110,9 @@ pub const TOKEN_ELEVATION_CLASS: i32 = 20;
 
 pub const SYSTEM_MEMORY_LIST_INFORMATION: i32 = 80;
 pub const MEMORY_FLUSH_MODIFIED_LIST: i32 = 3;
+pub const QUOTA_LIMITS_HARDWS_MIN_DISABLE: u32 = 0x2;
+pub const QUOTA_LIMITS_HARDWS_MAX_ENABLE: u32 = 0x4;
+pub const QUOTA_LIMITS_HARDWS_MAX_DISABLE: u32 = 0x8;
 pub const MEMORY_PURGE_STANDBY_LIST: i32 = 4;
 pub const PROCESS_COMMAND_LINE_INFORMATION: i32 = 60;
 pub const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
@@ -329,6 +332,13 @@ unsafe extern "system" {
     pub fn QueryFullProcessImageNameW(h: HANDLE, flags: u32, buf: *mut u16, size: *mut u32)
     -> BOOL;
     pub fn K32EmptyWorkingSet(h: HANDLE) -> BOOL;
+    pub fn SetProcessWorkingSetSizeEx(h: HANDLE, min: usize, max: usize, flags: u32) -> BOOL;
+    pub fn GetProcessWorkingSetSizeEx(
+        h: HANDLE,
+        min: *mut usize,
+        max: *mut usize,
+        flags: *mut u32,
+    ) -> BOOL;
     pub fn QueryProcessCycleTime(h: HANDLE, cycles: *mut u64) -> BOOL;
     pub fn K32GetProcessMemoryInfo(
         h: HANDLE,

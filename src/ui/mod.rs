@@ -63,6 +63,9 @@ pub struct App {
     /// What the user just asked for, shown at once until the watcher's status agrees (or 4 s).
     pending_mode: Option<(Mode, Instant)>,
     pending_phase: Vec<(String, crate::engine::brain::Phase, Instant)>,
+    /// Rest / Trim / Wake clicks waiting for the watcher's measured answer: (label, sent ms).
+    awaiting: Vec<(String, u64)>,
+    awaiting_since: Option<Instant>,
     history: History,
     live: Option<Snapshot>,
     toast: Option<(String, Instant)>,
@@ -173,6 +176,8 @@ impl App {
             status_at: Instant::now(),
             pending_mode: None,
             pending_phase: Vec::new(),
+            awaiting: Vec::new(),
+            awaiting_since: None,
             history: History::load(),
             live: None,
             toast: None,
@@ -230,12 +235,57 @@ impl App {
             Command::Trim(l) => self.pending_phase.push((l.clone(), Phase::Trimmed, now)),
             _ => {}
         }
+        if let Command::Rest(l) | Command::Wake(l) | Command::Trim(l) = &cmd {
+            let sent = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            // the watcher's clock and ours are the same machine's: allow a little skew
+            self.awaiting.push((l.clone(), sent.saturating_sub(250)));
+            self.awaiting_since.get_or_insert(now);
+        }
         self.overlay_pending();
         self.status_at = now - Duration::from_millis(800);
     }
 
     fn has_pending(&self) -> bool {
-        self.pending_mode.is_some() || !self.pending_phase.is_empty()
+        self.pending_mode.is_some() || !self.pending_phase.is_empty() || !self.awaiting.is_empty()
+    }
+
+    /// Answer each Rest / Trim / Wake click with what it measurably did, or why it could not.
+    fn answer_clicks(&mut self) {
+        let Some(since) = self.awaiting_since else {
+            return;
+        };
+        let got: Vec<crate::engine::ram::ActionResult> = self
+            .status
+            .as_ref()
+            .map(|st| {
+                self.awaiting
+                    .iter()
+                    .filter_map(|(label, sent)| {
+                        st.actions
+                            .iter()
+                            .rev()
+                            .find(|a| &a.label == label && a.at_ms >= *sent)
+                            .cloned()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let all = got.len() == self.awaiting.len();
+        let late = since.elapsed() > Duration::from_secs(4);
+        if all || (late && !got.is_empty()) {
+            let line = crate::engine::ram::summary(&got);
+            self.awaiting.clear();
+            self.awaiting_since = None;
+            if !line.is_empty() {
+                self.toast(line);
+            }
+        } else if late {
+            self.awaiting.clear();
+            self.awaiting_since = None;
+            self.toast("Rustle's watcher did not answer. It may be busy; try again in a moment.");
+        }
     }
 
     fn overlay_pending(&mut self) {
@@ -302,6 +352,7 @@ impl App {
             self.status_at = Instant::now();
             self.status = Status::load();
             self.overlay_pending();
+            self.answer_clicks();
         }
         ctx.request_repaint_after(every);
     }

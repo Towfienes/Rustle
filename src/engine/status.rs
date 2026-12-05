@@ -80,6 +80,9 @@ pub struct Status {
     /// The last Optimize RAM (by hand, at game start or under pressure in game).
     #[serde(default)]
     pub optimized: Option<Optimized>,
+    /// The last few Rest / Trim / Wake clicks and what each did, newest last.
+    #[serde(default)]
+    pub actions: Vec<super::ram::ActionResult>,
 }
 
 /// One Optimize RAM pass, measured as the change in free RAM.
@@ -119,6 +122,9 @@ pub struct Touched {
     /// Frozen by Rustle (an agent asleep): must be resumed exactly once.
     #[serde(default)]
     pub suspended: bool,
+    /// Held to a RAM cap while resting: the (min, max) limits it had before, to put back.
+    #[serde(default)]
+    pub ws_cap: Option<(u64, u64)>,
 }
 
 /// What gaming mode changed, saved as it goes so a crash or reboot can still be undone.
