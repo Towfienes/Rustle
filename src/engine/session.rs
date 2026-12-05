@@ -9,6 +9,12 @@ use super::status::{
     unix_now,
 };
 use super::units::{Unit, UnitKey, build_units};
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
 use crate::config::{Config, any_matches};
 use crate::sys::ffi::{BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
 use crate::sys::{browsers, memory, process, system};
@@ -83,6 +89,8 @@ pub struct Session {
     consoles: HashMap<UnitKey, Console>,
     last_optimize: Option<Instant>,
     optimized: Option<Optimized>,
+    /// What the last Rest / Trim / Wake clicks did, for the window to answer each click.
+    actions: VecDeque<super::ram::ActionResult>,
 }
 
 struct Console {
@@ -165,6 +173,7 @@ impl Session {
             consoles: HashMap::new(),
             last_optimize: None,
             optimized: None,
+            actions: VecDeque::new(),
             cfg,
         };
         // agents left asleep by a run that never restored: wake them before anything else
@@ -395,15 +404,21 @@ impl Session {
         report.finish(self.freed_at_start_gb, items);
     }
 
-    /// Clean RAM: trim every process except games, the keep-in-RAM list, protected ones and
-    /// Rustle. Apps in use pull back what they touch; the rest stays out of RAM. Measured as
-    /// the change in free RAM a moment later, never summed per process.
+    /// Clean RAM: trim every process except games, the keep-in-RAM list (voice, music,
+    /// capture), the app in front, protected ones and Rustle. Apps in use pull back what they
+    /// touch; the rest stays out of RAM. Trimmed pages are then written out so they count as
+    /// free at once. Measured as the change in free RAM, never summed per process.
     fn optimize_ram(&mut self) {
         let before = memory::info().free_gb;
+        let front = process::foreground_pid();
+        let procs = process::snapshot();
+        let front_name =
+            front.and_then(|f| procs.iter().find(|p| p.pid == f).map(|p| p.name.clone()));
         let mut n = 0;
-        for p in process::snapshot() {
+        for p in &procs {
             if p.pid <= 4
                 || p.pid == self.self_pid
+                || front_name.as_deref() == Some(p.name.as_str())
                 || self.boosted_games.contains(&p.pid)
                 || any_matches(&self.cfg.games, &p.name)
                 || any_matches(&self.cfg.keep_in_ram, &p.name)
@@ -415,11 +430,12 @@ impl Session {
                 n += 1;
             }
         }
-        if self.brain.level == RestLevel::Deep {
+        memory::flush_modified();
+        // the file cache already counts as free: drop it only when RAM is truly short
+        if memory::info().free_gb < super::ram::PURGE_BELOW_GB {
             memory::purge_standby();
         }
-        // trimmed pages leave through the modified list; give it a moment before measuring
-        std::thread::sleep(std::time::Duration::from_millis(600));
+        std::thread::sleep(std::time::Duration::from_millis(250));
         let after = memory::info().free_gb;
         let freed = (after - before).max(0.0);
         self.history
@@ -629,8 +645,8 @@ impl Session {
                 let _ = self.cfg.save();
                 self.note(format!("Rest level: {}", l.label()));
             }
-            Command::Rest(label) => {
-                if let Some(k) = find(self, &label) {
+            Command::Rest(label) => match find(self, &label) {
+                Some(k) => {
                     self.brain.force(k, Phase::Resting, now);
                     let names: HashMap<u32, String> = process::snapshot()
                         .into_iter()
@@ -638,22 +654,29 @@ impl Session {
                         .collect();
                     let names: HashMap<u32, &str> =
                         names.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                    self.rest(k, &names, true);
+                    let (before, after, touched) = self.rest(k, &names, true);
+                    self.answer(&label, "Rested", before, after, touched);
                 }
-            }
-            Command::Wake(label) => {
-                if let Some(k) = find(self, &label) {
+                None => self.answer_gone(&label, "Rested"),
+            },
+            Command::Wake(label) => match find(self, &label) {
+                Some(k) => {
                     self.brain.force(k, Phase::Working, now);
-                    self.wake(k);
+                    self.wake_because(k, "you woke it");
+                    self.answer(&label, "Woke", 0.0, 0.0, true);
                 }
-            }
-            Command::Trim(label) => {
-                if let Some(k) = find(self, &label) {
+                None => self.answer_gone(&label, "Woke"),
+            },
+            Command::Trim(label) => match find(self, &label) {
+                Some(k) => {
                     self.brain.force(k, Phase::Trimmed, now);
                     self.freed_baseline.get_or_insert(memory::info().free_gb);
-                    self.trim(k);
+                    let (before, after, touched) = self.trim(k);
+                    memory::flush_modified();
+                    self.answer(&label, "Trimmed", before, after, touched);
                 }
-            }
+                None => self.answer_gone(&label, "Trimmed"),
+            },
             Command::TrimIdleNow => {
                 let idle: Vec<UnitKey> = self
                     .units
@@ -666,6 +689,7 @@ impl Session {
                     self.brain.force(k, Phase::Trimmed, now);
                     self.trim(k);
                 }
+                memory::flush_modified();
             }
             Command::OptimizeRam => {
                 self.optimize_ram();
@@ -819,13 +843,13 @@ impl Session {
             match a {
                 Action::Rest(k) => {
                     self.history.add_rest(&system::local_date());
-                    self.rest(k, &names, false)
+                    self.rest(k, &names, false);
                 }
                 Action::Wake(k) => self.wake(k),
                 Action::Trim(k) => {
                     self.history.add_trim(&system::local_date());
                     self.freed_baseline.get_or_insert(mem.free_gb);
-                    self.trim(k)
+                    self.trim(k);
                 }
                 Action::PurgeStandby => {
                     self.freed_baseline.get_or_insert(mem.free_gb);
@@ -954,8 +978,73 @@ impl Session {
                 created,
                 priority,
                 suspended: false,
+                ws_cap: None,
             });
         }
+    }
+
+    /// Hold a resting process to a RAM cap (a quarter of what it held, 48-256 MB) so it
+    /// cannot pull its memory straight back. The old limits are saved first; waking puts
+    /// them back. Never the app in front: that one is in use.
+    fn cap(&mut self, pid: u32, held: u64) {
+        if Some(pid) == process::foreground_pid() {
+            return;
+        }
+        self.remember(pid);
+        let Some(limits) = process::ws_limits(pid) else {
+            return;
+        };
+        let Some(t) = self.file.touched.iter_mut().find(|t| t.pid == pid) else {
+            return;
+        };
+        if t.ws_cap.is_some() {
+            return;
+        }
+        t.ws_cap = Some(limits);
+        self.file.save();
+        if !process::cap_ws(pid, super::ram::cap_for(held))
+            && let Some(t) = self.file.touched.iter_mut().find(|t| t.pid == pid)
+        {
+            t.ws_cap = None;
+        }
+    }
+
+    /// Record what a click did, for the window to show.
+    fn answer(&mut self, label: &str, verb: &str, before: f64, after: f64, touched: bool) {
+        let why = if touched {
+            String::new()
+        } else if !system::is_admin() {
+            "Rustle needs admin for that. Open Rustle once and allow it.".into()
+        } else {
+            "Windows protects it.".into()
+        };
+        self.push_answer(super::ram::ActionResult {
+            at_ms: unix_ms(),
+            label: label.to_string(),
+            verb: verb.into(),
+            before_mb: before,
+            after_mb: after,
+            ok: touched,
+            why,
+        });
+    }
+
+    fn answer_gone(&mut self, label: &str, verb: &str) {
+        self.push_answer(super::ram::ActionResult {
+            at_ms: unix_ms(),
+            label: label.to_string(),
+            verb: verb.into(),
+            ok: false,
+            why: "it has closed.".into(),
+            ..Default::default()
+        });
+    }
+
+    fn push_answer(&mut self, a: super::ram::ActionResult) {
+        if self.actions.len() >= 12 {
+            self.actions.pop_front();
+        }
+        self.actions.push_back(a);
     }
 
     fn unit_ram(&self, k: &UnitKey) -> f64 {
@@ -972,15 +1061,22 @@ impl Session {
     }
 
     /// Rest a unit. `manual`: the user pressed Rest, so its memory is handed back at once at any
-    /// level (they asked for the RAM), and the log says how much, measured before and after.
-    fn rest(&mut self, k: UnitKey, names: &HashMap<u32, &str>, manual: bool) {
+    /// level (they asked for the RAM) and held there by a cap. Returns its RAM before and
+    /// after (MB) and whether Windows let Rustle touch it at all.
+    fn rest(&mut self, k: UnitKey, names: &HashMap<u32, &str>, manual: bool) -> (f64, f64, bool) {
         let Some(unit) = self.units.get(&k).cloned() else {
-            return;
+            return (0.0, 0.0, false);
         };
-        let before = self.unit_ram(&k);
+        let held: Vec<(u32, u64)> = unit
+            .pids
+            .iter()
+            .map(|&p| (p, process::working_set(p)))
+            .collect();
+        let before = held.iter().map(|x| x.1 as f64).sum::<f64>() / MB;
+        let mut touched = false;
         for &pid in &unit.pids {
             self.remember(pid);
-            process::set_priority(pid, BELOW_NORMAL_PRIORITY_CLASS);
+            touched |= process::set_priority(pid, BELOW_NORMAL_PRIORITY_CLASS);
             process::set_eco_qos(pid, true);
             process::set_memory_priority(pid, true);
         }
@@ -990,11 +1086,16 @@ impl Session {
         if asleep {
             extra = ", asleep until you type in its terminal".into();
         }
-        // frozen, it cannot pull its memory back: hand it over now. Pressed by hand: always.
+        // frozen, it cannot pull its memory back: hand it over now. Pressed by hand: always,
+        // and capped so it stays handed back.
         if manual || (asleep && self.brain.level != RestLevel::Light) {
             self.freed_baseline.get_or_insert(memory::info().free_gb);
-            for &pid in &unit.pids {
-                process::trim(pid);
+            for &(pid, ws) in &held {
+                touched |= process::trim(pid);
+                self.cap(pid, ws);
+            }
+            if manual {
+                memory::flush_modified();
             }
             if !asleep || manual {
                 self.brain.force(k, Phase::Trimmed, self.now());
@@ -1014,6 +1115,7 @@ impl Session {
             format!("{before:.0} MB")
         };
         self.note(format!("{} is idle: resting ({ram}){extra}", unit.label));
+        (before, after, touched)
     }
 
     /// Freeze an idle agent's root process. Only when its console is known, so typing in its
@@ -1128,6 +1230,9 @@ impl Session {
         if original.as_ref().is_some_and(|t| t.suspended) {
             process::resume(pid);
         }
+        if let Some((min, max)) = original.as_ref().and_then(|t| t.ws_cap) {
+            process::uncap_ws(pid, min, max);
+        }
         let priority = original
             .map(|t| t.priority)
             .unwrap_or(NORMAL_PRIORITY_CLASS);
@@ -1136,13 +1241,23 @@ impl Session {
         process::set_memory_priority(pid, false);
     }
 
-    fn trim(&mut self, k: UnitKey) {
+    /// Hand a unit's memory back. A resting unit is also capped so the memory stays out;
+    /// one in use (trimmed by hand) only gets the one-off trim. Returns RAM before and after
+    /// (MB) and whether Windows let Rustle touch it.
+    fn trim(&mut self, k: UnitKey) -> (f64, f64, bool) {
         let Some(unit) = self.units.get(&k).cloned() else {
-            return;
+            return (0.0, 0.0, false);
         };
-        let before = self.unit_ram(&k);
+        let resting = self.brain.phase(&k) != Phase::Working;
+        let mut before = 0.0;
+        let mut touched = false;
         for &pid in &unit.pids {
-            process::trim(pid);
+            let ws = process::working_set(pid);
+            before += ws as f64 / MB;
+            touched |= process::trim(pid);
+            if resting {
+                self.cap(pid, ws);
+            }
         }
         let after = self.unit_ram(&k);
         self.note(format!(
@@ -1150,6 +1265,7 @@ impl Session {
             unit.label,
             (before - after).max(0.0)
         ));
+        (before, after, touched)
     }
 
     fn write_status(&self, mem: memory::MemInfo, games: Vec<GameStatus>, cpu: &HashMap<u32, f64>) {
@@ -1195,6 +1311,7 @@ impl Session {
             cpu_hist: self.cpu_hist.iter().copied().collect(),
             ram_hist: self.ram_hist.iter().copied().collect(),
             optimized: self.optimized.clone(),
+            actions: self.actions.iter().cloned().collect(),
         }
         .save();
     }
@@ -1282,6 +1399,9 @@ pub fn restore_orphaned() -> bool {
         if process::cpu_times(t.pid).is_some_and(|(_, c)| c == t.created) {
             if t.suspended {
                 process::resume(t.pid);
+            }
+            if let Some((min, max)) = t.ws_cap {
+                process::uncap_ws(t.pid, min, max);
             }
             process::set_priority(t.pid, t.priority);
             process::set_eco_qos(t.pid, false);

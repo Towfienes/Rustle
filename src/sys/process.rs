@@ -194,6 +194,47 @@ pub fn trim(pid: u32) -> bool {
         .is_some_and(|h| unsafe { K32EmptyWorkingSet(h.0) } != 0)
 }
 
+/// The working-set limits Windows has for a process now: (min, max) bytes.
+pub fn ws_limits(pid: u32) -> Option<(u64, u64)> {
+    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let (mut min, mut max, mut flags) = (0usize, 0usize, 0u32);
+    let ok = unsafe { GetProcessWorkingSetSizeEx(h.0, &mut min, &mut max, &mut flags) } != 0;
+    ok.then_some((min as u64, max as u64))
+}
+
+/// Hold a resting process to at most `max` bytes of RAM: a hard cap, so it cannot pull its
+/// memory straight back. Pages over the cap go to the standby list (still counted as free)
+/// and come back in microseconds if the app touches them.
+pub fn cap_ws(pid: u32, max: u64) -> bool {
+    let Some(h) = open(pid, PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA) else {
+        return false;
+    };
+    let min = (max / 8).max(1 << 20) as usize;
+    unsafe {
+        SetProcessWorkingSetSizeEx(
+            h.0,
+            min,
+            max as usize,
+            QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE,
+        ) != 0
+    }
+}
+
+/// Lift the cap: back to the limits it had (soft, as Windows sets them by default).
+pub fn uncap_ws(pid: u32, min: u64, max: u64) -> bool {
+    let Some(h) = open(pid, PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA) else {
+        return false;
+    };
+    unsafe {
+        SetProcessWorkingSetSizeEx(
+            h.0,
+            min as usize,
+            max as usize,
+            QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE,
+        ) != 0
+    }
+}
+
 /// Freeze every thread of a process (an idle agent asleep). Each call must be paired with
 /// one `resume`: Windows counts them.
 pub fn suspend(pid: u32) -> bool {
@@ -297,4 +338,70 @@ pub fn subtree(root: u32, kids: &HashMap<u32, Vec<u32>>) -> Vec<u32> {
         i += 1;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The real chain a resting app goes through, on a child of the test: freeze, trim, cap,
+    /// lift the cap, thaw. Needs no admin (the test owns the child).
+    #[test]
+    fn rest_chain_on_a_real_process() {
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", "ping -n 30 127.0.0.1 >nul"])
+            .spawn()
+            .expect("start a child");
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let before = ws_limits(pid).expect("limits readable");
+
+        assert!(suspend(pid), "freeze");
+        assert!(trim(pid), "trim");
+        assert!(cap_ws(pid, 64 << 20), "cap");
+        let (_, max) = ws_limits(pid).unwrap();
+        assert_eq!(max, 64 << 20, "the cap is in place");
+        assert!(uncap_ws(pid, before.0, before.1), "lift the cap");
+        assert_eq!(
+            ws_limits(pid).unwrap(),
+            before,
+            "limits are back as they were"
+        );
+        assert!(resume(pid), "thaw");
+        // thawed, it still runs: it has not exited on its own yet
+        assert!(child.try_wait().unwrap().is_none());
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Manual: `cargo test cap_holds -- --ignored --nocapture`. A child that keeps touching
+    /// 300 MB: trimmed alone it pulls it all back; capped it stays under the cap.
+    #[test]
+    #[ignore]
+    fn cap_holds_memory_down_while_the_app_keeps_working() {
+        let script = "$a = New-Object byte[] 314572800; while ($true) { for ($i = 0; $i -lt $a.Length; $i += 4096) { $a[$i] = 1 }; Start-Sleep -Milliseconds 300 }";
+        let mut child = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", script])
+            .spawn()
+            .expect("start");
+        let pid = child.id();
+        let mb = |p| working_set(p) as f64 / 1048576.0;
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        println!("working: {:.0} MB", mb(pid));
+        trim(pid);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        println!("trimmed only, 3 s later: {:.0} MB", mb(pid));
+        let limits = ws_limits(pid).unwrap();
+        trim(pid);
+        cap_ws(pid, 96 << 20);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let capped = mb(pid);
+        println!("trimmed and capped at 96 MB, 3 s later: {capped:.0} MB");
+        uncap_ws(pid, limits.0, limits.1);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        println!("cap lifted, 3 s later: {:.0} MB", mb(pid));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(capped < 110.0);
+    }
 }

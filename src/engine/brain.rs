@@ -165,8 +165,9 @@ impl Brain {
         let purge_ready = self
             .last_purge
             .is_none_or(|t| now.saturating_sub(t) >= PURGE_COOLDOWN);
-        if pressure && self.level == RestLevel::Deep && purge_ready {
-            // the cheap fix first: dropping file cache costs no app anything
+        // the file cache already counts as free RAM: drop it only when RAM is truly short
+        let short = free_gb < super::ram::PURGE_BELOW_GB;
+        if short && self.level == RestLevel::Deep && purge_ready {
             self.last_purge = Some(now);
             actions.push(Action::PurgeStandby);
             return actions;
@@ -373,19 +374,20 @@ mod tests {
         // plenty of RAM: nothing is trimmed
         assert!(b.tick(305, &[quiet(1), quiet(2)], 8.0).is_empty());
         b.level = RestLevel::Deep;
-        // pressure: cheap purge first, then the longest-idle unit, then a cooldown
+        // under the floor: the longest-idle unit first, then a cooldown; the file cache stays
         assert_eq!(
             b.tick(310, &[quiet(1), quiet(2)], 2.0),
-            vec![Action::PurgeStandby]
-        );
-        assert_eq!(
-            b.tick(315, &[quiet(1), quiet(2)], 2.0),
             vec![Action::Trim(key(1))]
         );
-        assert!(b.tick(320, &[quiet(1), quiet(2)], 2.0).is_empty());
+        assert!(b.tick(315, &[quiet(1), quiet(2)], 2.0).is_empty());
         assert_eq!(
-            b.tick(330, &[quiet(1), quiet(2)], 2.0),
+            b.tick(325, &[quiet(1), quiet(2)], 2.0),
             vec![Action::Trim(key(2))]
+        );
+        // truly short of RAM (under 1 GB): now the file cache goes too
+        assert_eq!(
+            b.tick(330, &[quiet(1), quiet(2)], 0.8),
+            vec![Action::PurgeStandby]
         );
     }
 
@@ -425,7 +427,7 @@ mod tests {
     fn deep_purges_at_most_once_per_cooldown() {
         let mut b = Brain::new(BUSY, 3.0);
         b.level = RestLevel::Deep;
-        let acts = run(&mut b, 0, 600, |_| vec![working(1)], 1.0);
+        let acts = run(&mut b, 0, 600, |_| vec![working(1)], 0.8);
         let purges: Vec<u64> = acts
             .iter()
             .filter(|(_, a)| *a == Action::PurgeStandby)
