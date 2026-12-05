@@ -374,34 +374,99 @@ mod tests {
         let _ = child.wait();
     }
 
-    /// Manual: `cargo test cap_holds -- --ignored --nocapture`. A child that keeps touching
-    /// 300 MB: trimmed alone it pulls it all back; capped it stays under the cap.
+    /// The fake agent: run by the test below as a child of the test binary. It holds 200 MB
+    /// and keeps touching every page, like an app that is busy in the background.
     #[test]
     #[ignore]
-    fn cap_holds_memory_down_while_the_app_keeps_working() {
-        let script = "$a = New-Object byte[] 314572800; while ($true) { for ($i = 0; $i -lt $a.Length; $i += 4096) { $a[$i] = 1 }; Start-Sleep -Milliseconds 300 }";
-        let mut child = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", script])
+    fn fake_agent_child() {
+        if std::env::var_os("RUSTLE_FAKE_AGENT").is_none() {
+            return;
+        }
+        let mut mem = vec![0u8; 200 << 20];
+        loop {
+            for i in (0..mem.len()).step_by(4096) {
+                mem[i] = mem[i].wrapping_add(1);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Rest, sleep, wake, trim on a real process that keeps working: the cap holds its
+    /// memory down, a frozen process burns no CPU, a thawed and uncapped one takes its
+    /// memory back, and a trim hands it back again.
+    #[test]
+    fn rest_sleep_wake_trim_on_a_working_process() {
+        use std::time::{Duration, Instant};
+        // killed however the test ends, so a failed assert never leaves it running
+        struct Guard(std::process::Child);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "sys::process::tests::fake_agent_child",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("RUSTLE_FAKE_AGENT", "1")
+            .stdout(std::process::Stdio::null())
             .spawn()
-            .expect("start");
+            .expect("start the fake agent");
         let pid = child.id();
-        let mb = |p| working_set(p) as f64 / 1048576.0;
-        std::thread::sleep(std::time::Duration::from_secs(4));
-        println!("working: {:.0} MB", mb(pid));
-        trim(pid);
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        println!("trimmed only, 3 s later: {:.0} MB", mb(pid));
+        let _guard = Guard(child);
+        let mb = |p| working_set(p) / (1 << 20);
+        let wait_for = |secs: u64, ok: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !ok() && t.elapsed() < Duration::from_secs(secs) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            ok()
+        };
+        assert!(
+            wait_for(10, &|| mb(pid) >= 180),
+            "the fake agent never filled its memory"
+        );
         let limits = ws_limits(pid).unwrap();
-        trim(pid);
-        cap_ws(pid, 96 << 20);
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        let capped = mb(pid);
-        println!("trimmed and capped at 96 MB, 3 s later: {capped:.0} MB");
-        uncap_ws(pid, limits.0, limits.1);
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        println!("cap lifted, 3 s later: {:.0} MB", mb(pid));
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(capped < 110.0);
+
+        // Rest: trim and cap. It keeps touching all 200 MB, yet stays under the cap.
+        let cap = crate::engine::ram::cap_for(working_set(pid));
+        assert!(trim(pid) && cap_ws(pid, cap), "rest");
+        std::thread::sleep(Duration::from_millis(1500));
+        let rested = mb(pid);
+        assert!(
+            rested <= cap / (1 << 20) + 8,
+            "capped at {} MB but holds {rested} MB",
+            cap / (1 << 20)
+        );
+
+        // Sleep: frozen, its CPU cycles stop.
+        assert!(suspend(pid), "freeze");
+        std::thread::sleep(Duration::from_millis(200));
+        let c0 = cpu_times(pid).unwrap().0;
+        std::thread::sleep(Duration::from_millis(600));
+        let c1 = cpu_times(pid).unwrap().0;
+        assert_eq!(c0, c1, "a frozen process runs no cycles");
+
+        // Wake: thawed and uncapped, it works again and takes its memory back.
+        assert!(resume(pid) && uncap_ws(pid, limits.0, limits.1), "wake");
+        assert!(
+            wait_for(5, &|| mb(pid) >= 180),
+            "awake again it should hold its 200 MB, has {} MB",
+            mb(pid)
+        );
+        assert!(cpu_times(pid).unwrap().0 > c1, "it runs again");
+
+        // Trim by hand: memory goes back at once.
+        let before = mb(pid);
+        assert!(trim(pid), "trim");
+        let after = mb(pid);
+        assert!(
+            after < before / 2,
+            "trim handed back {before} -> {after} MB"
+        );
     }
 }
