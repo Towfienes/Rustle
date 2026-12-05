@@ -124,7 +124,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         // startup apps have their own page
         .filter(|i| i.category != Category::Startup)
         .collect();
-    let (off, on) = debloat::plan(&items, &app.debloat.want);
+    // what the PC needs but is off (an older Rustle, or a hand-picked switch): offered back,
+    // startup apps included, so one Apply puts everything right
+    let mistakes: Vec<Item> = app
+        .items
+        .iter()
+        .flatten()
+        .filter(|i| i.needed.is_some() && i.optimized)
+        .cloned()
+        .collect();
+    let plan_items: Vec<Item> = items
+        .iter()
+        .chain(mistakes.iter().filter(|i| i.category == Category::Startup))
+        .cloned()
+        .collect();
+    let (off, on) = debloat::plan(&plan_items, &app.debloat.want);
     let (n_off, n_on) = (off.len(), on.len());
     let n_remove = app.debloat.remove.len();
     let total = n_off + n_on + n_remove;
@@ -231,6 +245,60 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }));
     ui.add_space(14.0);
 
+    if !mistakes.is_empty() {
+        let names: Vec<String> = mistakes
+            .iter()
+            .map(|i| {
+                format!(
+                    "{} ({})",
+                    debloat::friendly(&i.title),
+                    i.needed.unwrap_or("")
+                )
+            })
+            .collect();
+        let queued = mistakes
+            .iter()
+            .all(|i| app.debloat.want.get(&i.id) == Some(&false));
+        egui::Frame::new()
+            .fill(mix(SURFACE, WARN, 0.10))
+            .stroke(egui::Stroke::new(1.0, mix(BORDER, WARN, 0.6)))
+            .corner_radius(14)
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 190.0).max(200.0));
+                        ui.label(
+                            RichText::new(format!(
+                                "{} thing{} your PC needs {} switched off",
+                                mistakes.len(),
+                                if mistakes.len() == 1 { "" } else { "s" },
+                                if mistakes.len() == 1 { "is" } else { "are" },
+                            ))
+                            .size(14.5)
+                            .family(semibold())
+                            .color(WARN),
+                        );
+                        ui.label(dim(names.join(", ")));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let label = if queued {
+                            "Queued: press Apply"
+                        } else {
+                            "Turn back on"
+                        };
+                        if button(ui, label, Tone::Primary, !queued && !busy).clicked() {
+                            for i in &mistakes {
+                                app.debloat.want.insert(i.id.clone(), false);
+                            }
+                        }
+                    });
+                });
+            });
+        ui.add_space(14.0);
+    }
+
     // presets
     let gap = 10.0;
     let w = ((ui.available_width() - gap * 3.0) / 4.0).max(120.0);
@@ -336,7 +404,9 @@ fn tweak_row(app: &mut App, ui: &mut Ui, item: &Item, busy: bool) {
                 if name != item.title {
                     resp.on_hover_text(&item.title);
                 }
-                if debloat::is_advanced(item) {
+                if item.needed.is_some() {
+                    pill(ui, "Needed", if item.optimized { WARN } else { REST });
+                } else if debloat::is_advanced(item) {
                     pill(ui, "Advanced", WARN);
                 } else {
                     pill(ui, "Safe", REST);
@@ -347,13 +417,26 @@ fn tweak_row(app: &mut App, ui: &mut Ui, item: &Item, busy: bool) {
                     ui.label(RichText::new("↺ undo anytime").size(11.5).color(FAINT));
                 }
             });
-            let first = debloat::friendly(item.detail.lines().next().unwrap_or_default());
+            let (first, color) = match item.needed {
+                Some(why) if item.optimized => (
+                    format!("Your PC needs it for {why}. Switch it back on."),
+                    WARN,
+                ),
+                Some(why) => (
+                    format!("Your PC needs it for {why}. Rustle keeps it on."),
+                    FAINT,
+                ),
+                None => (
+                    debloat::friendly(item.detail.lines().next().unwrap_or_default()),
+                    FAINT,
+                ),
+            };
             let g = elide(
                 ui,
                 &first,
                 egui::FontId::proportional(12.0),
                 ui.available_width(),
-                FAINT,
+                color,
             );
             let resp = ui.label(g);
             if item.detail.lines().count() > 1 || first != item.detail {
@@ -361,7 +444,11 @@ fn tweak_row(app: &mut App, ui: &mut Ui, item: &Item, busy: bool) {
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let resp = ui.add_enabled_ui(!busy, |ui| toggle(ui, &mut off)).inner;
+            // something the PC needs can only be switched back on, never off
+            let locked = item.needed.is_some() && !item.optimized;
+            let resp = ui
+                .add_enabled_ui(!busy && !locked, |ui| toggle(ui, &mut off))
+                .inner;
             if resp.changed() {
                 if off == item.optimized {
                     app.debloat.want.remove(&item.id);

@@ -90,6 +90,120 @@ pub struct Item {
     /// True when the item is currently in its debloated state.
     pub optimized: bool,
     pub kind: Kind,
+    /// What the PC needs it for (battery, mouse, typing...). Such an item is never switched
+    /// off by Rustle; if it is off already, Rustle offers to switch it back on.
+    pub needed: Option<&'static str>,
+}
+
+/// Software the PC relies on, by a piece of its name or path (lower case), with what it is
+/// for. Learned the hard way: "GHelper" looked like a junk "helper" and Debloat switched off
+/// the tool that runs an ASUS laptop's battery and fans.
+const NEEDED: &[(&str, &str)] = &[
+    // battery, fans, performance modes: the laptop maker's control tools
+    ("ghelper", "battery and fan control"),
+    ("g-helper", "battery and fan control"),
+    ("armoury", "battery and fan control"),
+    ("asusoptimization", "battery and fan control"),
+    ("asus system control", "battery and fan control"),
+    ("asussystemanalysis", "battery and fan control"),
+    ("myasus", "battery and fan control"),
+    ("atkex", "battery and fan control"),
+    ("lenovo vantage", "battery and fan control"),
+    ("lenovovantage", "battery and fan control"),
+    ("legion", "battery and fan control"),
+    ("dell power", "battery and fan control"),
+    ("alienware", "battery and fan control"),
+    ("omen command", "battery and fan control"),
+    ("omencommand", "battery and fan control"),
+    ("msi center", "battery and fan control"),
+    ("dragon center", "battery and fan control"),
+    ("throttlestop", "battery and fan control"),
+    ("fancontrol", "battery and fan control"),
+    ("fan control", "battery and fan control"),
+    ("battery", "battery and fan control"),
+    ("charge", "battery and fan control"),
+    ("charging", "battery and fan control"),
+    // keyboard, mouse, headset, touchpad, pen
+    ("logitech", "your mouse and keyboard"),
+    ("lghub", "your mouse and keyboard"),
+    ("logi options", "your mouse and keyboard"),
+    ("razer synapse", "your mouse and keyboard"),
+    ("razer central", "your mouse and keyboard"),
+    ("synapse", "your mouse and keyboard"),
+    ("corsair", "your mouse and keyboard"),
+    ("icue", "your mouse and keyboard"),
+    ("steelseries", "your mouse and keyboard"),
+    ("hyperx", "your mouse and keyboard"),
+    ("ngenuity", "your mouse and keyboard"),
+    ("mchose", "your mouse and keyboard"),
+    ("wooting", "your mouse and keyboard"),
+    ("roccat", "your mouse and keyboard"),
+    ("synaptics", "the touchpad"),
+    ("elantech", "the touchpad"),
+    ("etdctrl", "the touchpad"),
+    ("wacom", "the pen tablet"),
+    // sound
+    ("realtek", "sound"),
+    ("rtkaud", "sound"),
+    ("nahimic", "sound"),
+    ("dolby", "sound"),
+    ("maxxaudio", "sound"),
+    ("waves", "sound"),
+    ("sonic studio", "sound"),
+    ("voicemeeter", "sound"),
+    // typing
+    ("unikey", "Vietnamese typing"),
+    ("evkey", "Vietnamese typing"),
+    ("openkey", "Vietnamese typing"),
+    // sign-in and security
+    ("authenticator", "signing in"),
+    ("windows hello", "signing in"),
+    ("biometric", "signing in"),
+    ("fingerprint", "signing in"),
+    ("securityhealth", "Windows Security"),
+    ("malwarebytes", "virus protection"),
+    ("kaspersky", "virus protection"),
+    ("bitdefender", "virus protection"),
+    ("avast", "virus protection"),
+    ("norton", "virus protection"),
+];
+
+/// The user's own choices: Rustle never suggests switching these off and no preset takes
+/// them, but a hand-flipped switch is respected (a VPN you start yourself is fine).
+const PERSONAL: &[&str] = &[
+    "vpn",
+    "wireguard",
+    "tailscale",
+    "zerotier",
+    "swifttunnel",
+    "warp",
+    "bitwarden",
+    "1password",
+    "keepass",
+    "dashlane",
+    "onedrive",
+    "dropbox",
+    "google drive",
+    "googledrivefs",
+    "icloud",
+    "syncthing",
+    "backup",
+];
+
+/// A VPN, password manager or file sync: never suggested off.
+pub fn personal(title: &str, detail: &str) -> bool {
+    let text = format!("{title} {detail}").to_ascii_lowercase();
+    PERSONAL.iter().any(|p| text.contains(p))
+}
+
+/// Why the PC needs the program behind `title` / `detail` (a startup command, task path or
+/// service name), or None. An updater stays fair game ("ASUS Update Checker", "LGHUB
+/// Updater"): the tool works without it. Battery and charging tools never are.
+pub fn needed_for(title: &str, detail: &str) -> Option<&'static str> {
+    let text = format!("{title} {detail}").to_ascii_lowercase();
+    let (_, why) = NEEDED.iter().find(|(p, _)| text.contains(p))?;
+    let updater = title.to_ascii_lowercase().contains("update");
+    (!updater || *why == "battery and fan control").then_some(*why)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -325,13 +439,17 @@ fn scan_startup(items: &mut Vec<Item>) {
                 continue;
             }
             let cmd = value.to_string();
+            let needed = needed_for(&name, &cmd);
             items.push(Item {
                 id: format!("startup:{hive:?}:{approved}:{name}"),
                 category: Category::Startup,
                 title: name.clone(),
                 detail: cmd.trim_matches('"').to_string(),
-                recommended: looks_noisy(&name) || looks_noisy(&cmd),
+                recommended: needed.is_none()
+                    && !personal(&name, &cmd)
+                    && (looks_noisy(&name) || looks_noisy(&cmd)),
                 optimized: approved_disabled(hive, &approved, &name),
+                needed,
                 kind: Kind::Startup {
                     hive,
                     approved_key: approved.clone(),
@@ -359,13 +477,17 @@ fn scan_startup(items: &mut Vec<Item>) {
             if name.eq_ignore_ascii_case("desktop.ini") {
                 continue;
             }
+            let needed = needed_for(&name, &e.path().display().to_string());
             items.push(Item {
                 id: format!("startup:{hive:?}:{approved}:{name}"),
                 category: Category::Startup,
                 title: name.trim_end_matches(".lnk").to_string(),
                 detail: e.path().display().to_string(),
-                recommended: looks_noisy(&name),
+                recommended: needed.is_none()
+                    && !personal(&name, &e.path().display().to_string())
+                    && looks_noisy(&name),
                 optimized: approved_disabled(hive, &approved, &name),
+                needed,
                 kind: Kind::Startup {
                     hive,
                     approved_key: approved.clone(),
@@ -408,8 +530,9 @@ fn scan_tasks(items: &mut Vec<Item>) {
             category: Category::Tasks,
             title: short,
             detail: path.clone(),
-            recommended: true,
+            recommended: needed_for(name, &path).is_none() && !personal(name, &path),
             optimized: t["State"].as_i64() == Some(1),
+            needed: needed_for(name, &path),
             kind: Kind::Task { path },
         });
     }
@@ -480,6 +603,7 @@ fn scan_services(items: &mut Vec<Item>) {
                 detail: format!("{name}: start with Windows -> only when needed"),
                 recommended: *recommended,
                 optimized: start == 3,
+                needed: None,
                 kind: Kind::Service { name: name.clone() },
             });
         }
@@ -502,6 +626,7 @@ fn tweak(id: &str, category: Category, title: &str, detail: &str, sets: Vec<Dwor
         recommended: true,
         optimized,
         kind: Kind::Dwords { sets },
+        needed: None,
     }
 }
 
@@ -807,6 +932,9 @@ pub fn in_preset(id: &str, p: Preset) -> bool {
 /// and they leave startup apps (their own page) and services (advanced) alone; the only items
 /// they take beyond the named tweaks are background updaters already marked recommended.
 pub fn preset_picks(item: &Item, p: Preset) -> bool {
+    if item.needed.is_some() {
+        return false;
+    }
     in_preset(&item.id, p)
         || (p != Preset::Minimal
             && item.recommended
@@ -915,6 +1043,7 @@ fn scan_defender(items: &mut Vec<Item>) {
         recommended: true,
         optimized,
         kind: Kind::DefenderExclusions { paths },
+        needed: None,
     });
 }
 
@@ -958,6 +1087,10 @@ fn ps_quote_list(paths: &[String]) -> String {
 
 /// Switch an item to its debloated state and record how to undo it.
 pub fn optimize(item: &Item, backup: &mut Backup) -> anyhow::Result<()> {
+    // the last line of defence, whatever the page or a preset asked for
+    if let Some(why) = item.needed {
+        anyhow::bail!("{} is needed for {why}", item.title);
+    }
     let undo = match &item.kind {
         Kind::Startup {
             hive,
@@ -1188,6 +1321,7 @@ mod tests {
             recommended,
             optimized,
             kind: Kind::Dwords { sets: vec![] },
+            needed: None,
         }
     }
 
@@ -1235,6 +1369,134 @@ mod tests {
             r"\NVIDIA App SelfUpdate"
         );
         assert_eq!(friendly("GHelper"), "GHelper");
+    }
+
+    #[test]
+    fn what_the_pc_needs_is_recognised() {
+        let battery = Some("battery and fan control");
+        // the tasks Debloat once switched off on an ASUS laptop
+        assert_eq!(needed_for("GHelper", r"\GHelper"), battery);
+        assert_eq!(needed_for("GHelperCharge", r"\GHelperCharge"), battery);
+        assert_eq!(
+            needed_for("GHelper", r"C:\NLT\App\GHelper.exe"),
+            battery,
+            "by its path too"
+        );
+        assert!(needed_for("MCHOSE HUB Watcher", r"C:\MCHOSE\Hub.exe").is_some());
+        assert!(needed_for("UniKeyNT", r"C:\UniKey\UniKeyNT.exe").is_some());
+        // a VPN or file sync is the user's call: never suggested, never locked
+        assert_eq!(
+            needed_for("Proton VPN", r"C:\Proton\VPN\ProtonVPN.Launcher.exe"),
+            None
+        );
+        assert!(personal(
+            "Proton VPN",
+            r"C:\Proton\VPN\ProtonVPN.Launcher.exe"
+        ));
+        assert!(personal("OneDrive", r#""C:\x\OneDrive.exe" /background"#));
+        assert!(!personal("Zalo", r"C:\Zalo\Zalo.exe"));
+        // Razer Cortex is a game booster, not a mouse driver
+        assert_eq!(
+            needed_for("RazerCortex", r"C:\Razer\Cortex\RazerCortex.exe"),
+            None
+        );
+        // updaters and plain apps stay fair game
+        assert_eq!(
+            needed_for("ASUS Update Checker 2.0", r"\ASUS Update Checker 2.0"),
+            None
+        );
+        assert_eq!(needed_for("LGHUB Updater", r"\LGHUB Updater"), None);
+        assert_eq!(
+            needed_for("NvDriverUpdateCheckDaily", r"\NvDriverUpdateCheckDaily"),
+            None
+        );
+        assert_eq!(
+            needed_for("BraveSoftware Update", r"C:\Brave\update.exe"),
+            None
+        );
+        assert_eq!(
+            needed_for("Zalo", r"C:\Users\x\AppData\Local\Programs\Zalo\Zalo.exe"),
+            None
+        );
+        // ...but never one that handles charging
+        assert_eq!(
+            needed_for("BatteryChargeUpdate", r"\BatteryChargeUpdate"),
+            battery
+        );
+    }
+
+    #[test]
+    fn what_the_pc_needs_is_never_switched_off() {
+        let mut g = item("task:\\GHelperUpdate", Category::Tasks, true, false);
+        g.title = "GHelperUpdate".into();
+        g.needed = Some("battery and fan control");
+        for p in [Preset::Minimal, Preset::Recommended, Preset::Gaming] {
+            assert!(
+                !preset_picks(&g, p),
+                "no preset takes it, not even as an updater"
+            );
+        }
+        g.kind = Kind::Task {
+            path: r"\RustleTestNoSuchTask".into(),
+        };
+        let mut b = Backup::default();
+        let err = optimize(&g, &mut b).unwrap_err().to_string();
+        assert!(err.contains("battery"), "{err}");
+        assert!(b.changes.is_empty(), "refused before touching anything");
+    }
+
+    /// Debloat's own tweaks stay away from signing in, power and drivers.
+    #[test]
+    fn tweaks_never_touch_sign_in_or_power() {
+        let mut items = Vec::new();
+        scan_tweaks(&mut items);
+        assert!(!items.is_empty());
+        const FORBIDDEN: &[&str] = &[
+            "passportforwork",
+            "biometrics",
+            "ngc",
+            "credential provider",
+            "winlogon",
+            "\\lsa",
+            "power",
+            "battery",
+            "\\services\\",
+            "class\\{",
+            "logon",
+            "signin",
+        ];
+        for i in &items {
+            let Kind::Dwords { sets } = &i.kind else {
+                continue;
+            };
+            for s in sets {
+                let k = format!("{}\\{}", s.key, s.name).to_ascii_lowercase();
+                for f in FORBIDDEN {
+                    assert!(!k.contains(f), "{} touches {k}", i.id);
+                }
+            }
+        }
+    }
+
+    /// Manual, read-only: what this PC's scan marks as needed, and which of those are off.
+    /// `cargo test --release list_needed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn list_needed() {
+        for i in scan() {
+            let flag = match (i.needed, i.optimized) {
+                (Some(_), true) => "OFF BY MISTAKE",
+                (Some(_), false) => "kept",
+                (None, _) if i.recommended && !i.optimized => "suggested off",
+                _ => continue,
+            };
+            println!(
+                "{flag:<15} {:<9?} {:<40} {}",
+                i.category,
+                friendly(&i.title),
+                i.needed.unwrap_or("")
+            );
+        }
     }
 
     #[test]
