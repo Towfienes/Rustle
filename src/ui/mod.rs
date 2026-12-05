@@ -84,7 +84,8 @@ pub struct App {
     filter: usize,
     sort_ram: bool,
     expanded: Option<String>,
-    confirm_end: Option<monitor::AppRow>,
+    /// What End would close, and how many processes that is (counted once, when asked).
+    confirm_end: Option<(monitor::EndTarget, usize)>,
     table_order: crate::engine::treemap::StableOrder,
     /// Where the table was last frame: the pointer over it freezes the order.
     table_rect: Option<Rect>,

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Memory: where RAM goes, as two shelves. Awake apps on top, what Rustle rested below; a
 //! row's bar is its RAM and glides when the number moves.
-use super::monitor::{AppRow, Kind, Snapshot};
+use super::monitor::{AppRow, EndTarget, Kind, Snapshot, can_end};
 use super::theme::*;
 use super::{App, page_title};
 use crate::engine::brain::Phase;
@@ -64,7 +64,59 @@ struct Tile {
     /// Watcher units behind this tile (for actions).
     units: Vec<String>,
     /// App rows inside, for the detail panel.
-    members: Vec<(String, f64)>,
+    members: Vec<Member>,
+}
+
+/// One line in the detail panel: an app or one session, and what End would close (None:
+/// Windows or protected, never ended from here).
+#[derive(Clone, Debug)]
+struct Member {
+    name: String,
+    mb: f64,
+    end: Option<EndTarget>,
+}
+
+fn member_of(row: &AppRow, cfg: &crate::config::Config) -> Member {
+    Member {
+        name: row.display.clone(),
+        mb: row.ram_mb,
+        end: can_end(row.kind, &row.name, cfg).then(|| EndTarget::of_row(row)),
+    }
+}
+
+/// One session of a worker group ("claude #10340"): End closes it and what it started.
+fn member_of_unit(u: &crate::engine::status::UnitStatus, cfg: &crate::config::Config) -> Member {
+    let pid = u
+        .label
+        .rsplit_once('#')
+        .and_then(|(_, p)| p.trim().parse::<u32>().ok());
+    Member {
+        name: u.label.clone(),
+        mb: u.ram_mb,
+        end: pid
+            .filter(|_| can_end(Kind::Agent, &u.process, cfg))
+            .map(|pid| EndTarget {
+                display: u.label.clone(),
+                pids: vec![pid],
+                tree: true,
+            }),
+    }
+}
+
+/// Everything in `members` as one End, if every one of them may be ended.
+fn end_all(members: &[Member], display: &str) -> Option<EndTarget> {
+    let mut pids = Vec::new();
+    let mut tree = false;
+    for m in members {
+        let e = m.end.as_ref()?;
+        pids.extend_from_slice(&e.pids);
+        tree |= e.tree;
+    }
+    (!pids.is_empty()).then(|| EndTarget {
+        display: display.to_string(),
+        pids,
+        tree,
+    })
 }
 
 fn group_state(units: &[&crate::engine::status::UnitStatus]) -> State {
@@ -96,7 +148,7 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
                unit_labels: Vec<String>| {
         if let Some(t) = tiles.iter_mut().find(|t| t.key == key) {
             t.ram_mb += row.ram_mb;
-            t.members.push((row.display.clone(), row.ram_mb));
+            t.members.push(member_of(row, cfg));
             for l in unit_labels {
                 if !t.units.contains(&l) {
                     t.units.push(l);
@@ -109,7 +161,7 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
                 state,
                 ram_mb: row.ram_mb,
                 units: unit_labels,
-                members: vec![(row.display.clone(), row.ram_mb)],
+                members: vec![member_of(row, cfg)],
             });
         }
     };
@@ -174,7 +226,7 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
         }
         if row.kind == Kind::Windows {
             system.0 += row.ram_mb;
-            system.1.push((row.display.clone(), row.ram_mb));
+            system.1.push(member_of(row, cfg));
         } else if row.ram_mb >= OWN_TILE_MB {
             let state = if crate::config::any_matches(&cfg.never_touch, &row.name) {
                 State::Untouched
@@ -238,24 +290,18 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
             state: rest_state,
             ram_mb: t.ram_mb * share,
             units: resting.iter().map(|u| u.label.clone()).collect(),
-            members: resting
-                .iter()
-                .map(|u| (u.label.clone(), u.ram_mb))
-                .collect(),
+            members: resting.iter().map(|u| member_of_unit(u, cfg)).collect(),
         });
         t.ram_mb *= 1.0 - share;
         t.title = format!("{} · {} working", t.title, working.len());
         t.state = State::Working;
         t.units = working.iter().map(|u| u.label.clone()).collect();
-        t.members = working
-            .iter()
-            .map(|u| (u.label.clone(), u.ram_mb))
-            .collect();
+        t.members = working.iter().map(|u| member_of_unit(u, cfg)).collect();
     }
     tiles.extend(split);
     if system.0 > 0.0 {
         let mut members = system.1;
-        members.sort_by(|a, b| b.1.total_cmp(&a.1));
+        members.sort_by(|a, b| b.mb.total_cmp(&a.mb));
         tiles.push(Tile {
             key: "system".into(),
             title: "System".into(),
@@ -266,11 +312,8 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
         });
     }
     if !other.is_empty() {
-        let mut members: Vec<(String, f64)> = other
-            .iter()
-            .map(|r| (r.display.clone(), r.ram_mb))
-            .collect();
-        members.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut members: Vec<Member> = other.iter().map(|r| member_of(r, cfg)).collect();
+        members.sort_by(|a, b| b.mb.total_cmp(&a.mb));
         tiles.push(Tile {
             key: "other".into(),
             title: format!("Other {} apps", other.len()),
@@ -283,7 +326,13 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
     tiles.retain(|t| t.ram_mb >= 20.0);
     fold_small(&mut tiles);
     for t in &mut tiles {
-        t.members.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // Windows and the never-touch list (Defender) are never ended from here
+        if matches!(t.state, State::Windows | State::Untouched) {
+            for m in &mut t.members {
+                m.end = None;
+            }
+        }
+        t.members.sort_by(|a, b| b.mb.total_cmp(&a.mb));
     }
     tiles
 }
@@ -593,7 +642,12 @@ fn fold_small(tiles: &mut Vec<Tile>) {
         };
         for t in folded {
             other.ram_mb += t.ram_mb;
-            other.members.push((t.title, t.ram_mb));
+            let end = end_all(&t.members, &t.title);
+            other.members.push(Member {
+                name: t.title,
+                mb: t.ram_mb,
+                end,
+            });
         }
         other.title = format!("Other {} apps", other.members.len());
     }
@@ -909,10 +963,18 @@ fn detail(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
         ui.horizontal(|ui| {
             pill(ui, t.state.label(), t.state.color());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(egui::Button::new(RichText::new("✕").color(FAINT)).frame(false))
-                    .clicked()
-                {
+                let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 6.0, SURFACE_HI);
+                }
+                paint_x(
+                    ui.painter(),
+                    r.center(),
+                    4.5,
+                    if resp.hovered() { TEXT } else { FAINT },
+                );
+                if resp.clicked() {
                     app.mem_selected = None;
                 }
             });
@@ -926,13 +988,66 @@ fn detail(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
         };
         big_number(ui, &v, u, 40.0);
         ui.add_space(8.0);
-        for (name, mb) in t.members.iter().take(8) {
-            ui.horizontal(|ui| {
-                ui.add(egui::Label::new(RichText::new(name).size(13.0).color(DIM)).truncate());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(fmt_mb(*mb)).size(12.5).family(medium()));
-                });
-            });
+        // room for the end button stays even while it is hidden, so numbers never jump
+        let end_w = if t.members.iter().any(|m| m.end.is_some()) {
+            30.0
+        } else {
+            0.0
+        };
+        let mut ask: Option<EndTarget> = None;
+        for m in t.members.iter().take(8) {
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+            let over = ui.rect_contains_pointer(rect);
+            let cy = rect.center().y;
+            if over {
+                ui.painter()
+                    .rect_filled(rect.expand2(vec2(6.0, 0.0)), 6.0, SURFACE_HI);
+            }
+            let mb_right = rect.right() - end_w;
+            ui.painter().text(
+                pos2(mb_right, cy),
+                Align2::RIGHT_CENTER,
+                fmt_mb(m.mb),
+                FontId::new(12.5, medium()),
+                TEXT,
+            );
+            let name_rect =
+                Rect::from_min_max(rect.left_top(), pos2(mb_right - 70.0, rect.bottom()));
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(name_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&m.name).size(13.0).color(DIM))
+                            .truncate()
+                            .selectable(false),
+                    );
+                },
+            );
+            if let Some(end) = &m.end {
+                let x_rect =
+                    Rect::from_center_size(pos2(rect.right() - 13.0, cy), vec2(26.0, 26.0));
+                let resp = ui
+                    .interact(x_rect, ui.scope_id().with(("end", &m.name)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("End {}…", m.name));
+                if over || resp.hovered() {
+                    if resp.hovered() {
+                        ui.painter()
+                            .rect_filled(x_rect, 6.0, mix(SURFACE_HI, DANGER, 0.18));
+                    }
+                    let color = if resp.hovered() { DANGER } else { FAINT };
+                    paint_x(ui.painter(), x_rect.center(), 4.5, color);
+                }
+                if resp.clicked() {
+                    ask = Some(end.clone());
+                }
+            }
+        }
+        if let Some(target) = ask {
+            super::overview::ask_end(app, target);
         }
         ui.add_space(10.0);
         let can_act = !t.units.is_empty();
@@ -987,7 +1102,35 @@ fn detail(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
                 }
             });
         }
+        // End for the whole row: not for "Other apps" or System, which mix many things
+        let all = if matches!(t.key.as_str(), "other" | "system") {
+            None
+        } else {
+            end_all(&t.members, &t.title)
+        };
+        if let Some(all) = all {
+            ui.add_space(6.0);
+            let label = if t.members.len() == 1 {
+                "End process…".to_string()
+            } else {
+                format!("End all {}…", t.members.len())
+            };
+            let full = ui.available_width();
+            let clicked = ui
+                .allocate_ui(vec2(full, 0.0), |ui| wide_button(ui, &label, Tone::Danger))
+                .inner;
+            if clicked {
+                super::overview::ask_end(app, all);
+            }
+        }
     });
+}
+
+/// A small cross drawn with lines (Inter has no "✕" glyph).
+fn paint_x(p: &egui::Painter, c: egui::Pos2, r: f32, color: Color32) {
+    let s = Stroke::new(1.6, color);
+    p.line_segment([c + vec2(-r, -r), c + vec2(r, r)], s);
+    p.line_segment([c + vec2(-r, r), c + vec2(r, -r)], s);
 }
 
 fn wide_button(ui: &mut Ui, label: &str, tone: Tone) -> bool {
@@ -1003,6 +1146,15 @@ fn wide_button(ui: &mut Ui, label: &str, tone: Tone) -> bool {
             },
             ON_ACCENT,
             Stroke::NONE,
+        ),
+        Tone::Danger => (
+            if hover {
+                mix(SURFACE, DANGER, 0.14)
+            } else {
+                SURFACE
+            },
+            DANGER,
+            Stroke::new(1.0, mix(BORDER, DANGER, if hover { 0.7 } else { 0.35 })),
         ),
         _ => (
             if hover { SURFACE_HI } else { SURFACE },
