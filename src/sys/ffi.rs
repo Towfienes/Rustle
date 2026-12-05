@@ -698,3 +698,25 @@ unsafe extern "system" {
         usage: u32,
     ) -> i32;
 }
+
+#[repr(C)]
+#[derive(Default)]
+pub struct SYSTEM_POWER_STATUS {
+    pub ac_line_status: u8,
+    pub battery_flag: u8,
+    pub battery_life_percent: u8,
+    pub system_status_flag: u8,
+    pub battery_life_time: u32,
+    pub battery_full_life_time: u32,
+}
+
+#[repr(C)]
+pub struct STICKYKEYS {
+    pub cb_size: u32,
+    pub flags: u32,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    pub fn GetSystemPowerStatus(status: *mut SYSTEM_POWER_STATUS) -> BOOL;
+}

@@ -241,6 +241,87 @@ pub fn set_power_plan(guid: &str) -> bool {
     false
 }
 
+/// Rustle's own game plan: High performance with every core kept awake (no core parking) and
+/// the CPU never clocked down, the way game boosters do it. Fixed GUID so it is made once.
+pub const GAME_PLAN: &str = "7a3f1c52-5e1d-4b7e-9c2a-52757374a1e0";
+
+/// Make sure the game plan exists and is set up; false when powercfg refuses.
+pub fn ensure_game_plan() -> bool {
+    let exists = run_ok("powercfg.exe", &["/query", GAME_PLAN, "SUB_PROCESSOR"]);
+    if !exists
+        && !run_ok(
+            "powercfg.exe",
+            &["-duplicatescheme", HIGH_PERFORMANCE, GAME_PLAN],
+        )
+    {
+        return false;
+    }
+    let _ = run_ok("powercfg.exe", &["/changename", GAME_PLAN, "Rustle Game"]);
+    for (setting, value) in [("CPMINCORES", "100"), ("PROCTHROTTLEMIN", "100")] {
+        let _ = run_ok(
+            "powercfg.exe",
+            &[
+                "/setacvalueindex",
+                GAME_PLAN,
+                "SUB_PROCESSOR",
+                setting,
+                value,
+            ],
+        );
+    }
+    true
+}
+
+/// Plugged in (or a desktop without a battery).
+pub fn on_ac_power() -> bool {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut s) } == 0 {
+        return true;
+    }
+    s.ac_line_status != 0
+}
+
+const SPI_GETSTICKYKEYS: u32 = 0x003A;
+const SPI_SETSTICKYKEYS: u32 = 0x003B;
+/// "Press Shift five times to turn on Sticky Keys".
+const SKF_HOTKEYACTIVE: u32 = 0x4;
+
+pub fn sticky_keys_flags() -> Option<u32> {
+    let mut sk = STICKYKEYS {
+        cb_size: std::mem::size_of::<STICKYKEYS>() as u32,
+        flags: 0,
+    };
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETSTICKYKEYS,
+            sk.cb_size,
+            (&mut sk as *mut STICKYKEYS).cast(),
+            0,
+        )
+    };
+    (ok != 0).then_some(sk.flags)
+}
+
+pub fn set_sticky_keys_flags(flags: u32) -> bool {
+    let mut sk = STICKYKEYS {
+        cb_size: std::mem::size_of::<STICKYKEYS>() as u32,
+        flags,
+    };
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETSTICKYKEYS,
+            sk.cb_size,
+            (&mut sk as *mut STICKYKEYS).cast(),
+            0,
+        ) != 0
+    }
+}
+
+/// Flags with the Shift-five-times shortcut off (None when it is already off).
+pub fn sticky_without_shortcut(flags: u32) -> Option<u32> {
+    (flags & SKF_HOTKEYACTIVE != 0).then_some(flags & !SKF_HOTKEYACTIVE)
+}
+
 /// Keep the PC and display awake for as long as the calling thread lives.
 pub fn block_sleep(on: bool) {
     let flags = if on {
@@ -326,6 +407,12 @@ pub fn restore_point(description: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sticky_shortcut_is_switched_off_only_when_on() {
+        assert_eq!(sticky_without_shortcut(0x1A | 0x4), Some(0x1A));
+        assert_eq!(sticky_without_shortcut(0x1A), None);
+    }
 
     #[test]
     fn parses_powercfg_output() {

@@ -155,61 +155,6 @@ impl StableOrder {
     }
 }
 
-/// A treemap that holds still. The layout is only redone when the tiles change, the box
-/// changes, or some tile's share of the whole moves by more than `threshold` (0.03 = three
-/// points). Small drifts keep the old blocks: the numbers on them stay live, the blocks do not
-/// hop. Nothing is redone while `frozen` (the pointer is on the map).
-#[derive(Default)]
-pub struct StableLayout {
-    keys: Vec<String>,
-    shares: Vec<f64>,
-    rects: Vec<Rect>,
-    area: Option<Rect>,
-    version: u64,
-}
-
-impl StableLayout {
-    pub fn update(
-        &mut self,
-        items: &[(String, f64)],
-        area: Rect,
-        threshold: f64,
-        frozen: bool,
-    ) -> Vec<(String, Rect)> {
-        let total: f64 = items.iter().map(|(_, v)| v.max(0.0)).sum::<f64>().max(1e-9);
-        let same_set =
-            self.keys.len() == items.len() && items.iter().all(|(k, _)| self.keys.contains(k));
-        let same_area = self.area == Some(area);
-        let drifted = !same_set
-            || items.iter().any(|(k, v)| {
-                let i = self.keys.iter().position(|x| x == k).unwrap_or(0);
-                (v.max(0.0) / total - self.shares[i]).abs() > threshold
-            });
-        // while the pointer is on the map nothing moves, not even for a tile that just came
-        let redo = self.area.is_none() || (!frozen && (!same_area || drifted));
-        if redo {
-            let mut sorted: Vec<&(String, f64)> = items.iter().collect();
-            sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let values: Vec<f64> = sorted.iter().map(|(_, v)| *v).collect();
-            self.rects = squarify(&values, area);
-            self.keys = sorted.iter().map(|(k, _)| k.clone()).collect();
-            self.shares = values.iter().map(|v| v.max(0.0) / total).collect();
-            self.area = Some(area);
-            self.version += 1;
-        }
-        self.keys
-            .iter()
-            .cloned()
-            .zip(self.rects.iter().copied())
-            .collect()
-    }
-
-    /// Goes up by one each time the blocks were laid out again.
-    pub fn version(&self) -> u64 {
-        self.version
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,57 +192,6 @@ mod tests {
     }
 
     /// Real-looking drift: five tiles whose sizes wobble a few percent every sample.
-    #[test]
-    fn layout_holds_still_through_small_drift() {
-        let mut l = StableLayout::default();
-        let base = [2300.0, 1100.0, 990.0, 840.0, 535.0];
-        let keys = ["agents", "browsers", "other", "orca", "system"];
-        let mut seed = 7u64;
-        let mut prev: Option<Vec<(String, Rect)>> = None;
-        let mut jumps = 0;
-        for _ in 0..200 {
-            let items: Vec<(String, f64)> = keys
-                .iter()
-                .zip(base)
-                .map(|(k, v)| {
-                    seed = seed
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    let wobble = ((seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5) * 0.08;
-                    (k.to_string(), v * (1.0 + wobble))
-                })
-                .collect();
-            let now = l.update(&items, BOX, 0.03, false);
-            if let Some(p) = &prev {
-                let moved = now.iter().any(|(k, r)| {
-                    p.iter().find(|(q, _)| q == k).is_some_and(|(_, o)| {
-                        ((o.x + o.w / 2.0) - (r.x + r.w / 2.0)).abs()
-                            + ((o.y + o.h / 2.0) - (r.y + r.h / 2.0)).abs()
-                            > 12.0
-                    })
-                });
-                jumps += moved as u32;
-            }
-            prev = Some(now);
-        }
-        assert_eq!(jumps, 0, "tiles hopped {jumps} times on ±4% drift");
-    }
-
-    #[test]
-    fn layout_follows_a_real_change() {
-        let mut l = StableLayout::default();
-        let a = [("a".to_string(), 50.0), ("b".to_string(), 50.0)];
-        let first = l.update(&a, BOX, 0.03, false);
-        let b = [("a".to_string(), 90.0), ("b".to_string(), 10.0)];
-        assert_eq!(l.version(), 1);
-        let second = l.update(&b, BOX, 0.03, false);
-        assert_ne!(first, second);
-        assert_eq!(l.version(), 2);
-        // frozen: a big change waits
-        let c = [("a".to_string(), 10.0), ("b".to_string(), 90.0)];
-        assert_eq!(l.update(&c, BOX, 0.03, true), second);
-    }
-
     #[test]
     fn zeros_get_nothing() {
         let rs = squarify(&[0.0, 5.0, -1.0], BOX);

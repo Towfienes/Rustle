@@ -79,12 +79,11 @@ pub struct App {
     table_rect: Option<Rect>,
     icons: std::collections::HashMap<String, TextureHandle>,
     // memory
-    /// last map layout and where it was drawn; held still while the pointer is on the map
-    mem_layout: crate::engine::treemap::StableLayout,
-    /// layout version last drawn, and when the blocks were last laid out again (egui time)
-    mem_version: u64,
-    mem_relaid_at: f64,
+    /// row order on the Memory shelves; held still while the pointer is on them
+    mem_order: crate::engine::treemap::StableOrder,
     mem_selected: Option<String>,
+    /// Optimize RAM pressed: (egui time, unix seconds) until its result has played
+    optimize: Option<(f64, u64)>,
     disk: disk::DiskState,
     clean: clean::CleanState,
     startup: startup::StartupState,
@@ -193,10 +192,9 @@ impl App {
             table_order: Default::default(),
             table_rect: None,
             icons: Default::default(),
-            mem_layout: Default::default(),
-            mem_version: 0,
-            mem_relaid_at: f64::MIN,
+            mem_order: Default::default(),
             mem_selected: None,
+            optimize: None,
             disk: disk::DiskState::default(),
             clean: clean::CleanState::default(),
             startup: startup::StartupState::default(),
