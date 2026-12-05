@@ -58,6 +58,9 @@ pub struct Sample {
     pub focused: bool,
     /// Root CPU above which this unit is busy, when it differs from the brain's default.
     pub busy_cpu: Option<f64>,
+    /// Frozen agent: its terminal (or focus) wakes it, never the CPU of what runs under it
+    /// (MCP servers, a dev server); those keep running and would wake it every minute.
+    pub asleep: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,7 +146,7 @@ impl Brain {
             let (root, tree) = track.mean();
             let cpu_busy = root > s.busy_cpu.unwrap_or(busy_cpu) || tree > busy_cpu * TREE_FACTOR;
             // focus and builds count at once; CPU by its 30 s average
-            let active = s.focused || s.has_busy_marker || cpu_busy;
+            let active = s.focused || (!s.asleep && (s.has_busy_marker || cpu_busy));
             if active {
                 track.last_active = now;
                 if track.phase != Phase::Working {
@@ -246,6 +249,7 @@ mod tests {
             has_busy_marker: false,
             focused: false,
             busy_cpu: None,
+            asleep: false,
         }
     }
 
@@ -486,6 +490,40 @@ mod tests {
 
     /// An idle agent's terminal UI hums at 3-9 ms/s; working, it runs at ~40. With the agent
     /// limit (20) the hum rests, while real work still counts as busy.
+    #[test]
+    fn work_under_a_sleeping_agent_does_not_wake_it() {
+        let mut b = Brain::new(BUSY, 3.0);
+        run(&mut b, 0, 300, |_| vec![quiet(1)], 8.0);
+        assert_eq!(b.phase(&key(1)), Phase::Resting);
+        // its MCP server indexes: tree CPU well over the limit, root frozen at 0
+        let busy_kids = |_| {
+            vec![Sample {
+                root_cpu: Some(0.0),
+                tree_cpu: Some(500.0),
+                asleep: true,
+                ..cpu(1, 0.0)
+            }]
+        };
+        let acts = run(&mut b, 305, 400, busy_kids, 8.0);
+        assert!(
+            !acts.iter().any(|(_, a)| *a == Action::Wake(key(1))),
+            "{acts:?}"
+        );
+        // looking at it still wakes it
+        let focused = |_| {
+            vec![Sample {
+                focused: true,
+                asleep: true,
+                ..cpu(1, 0.0)
+            }]
+        };
+        let acts = run(&mut b, 405, 410, focused, 8.0);
+        assert!(
+            acts.iter().any(|(_, a)| *a == Action::Wake(key(1))),
+            "{acts:?}"
+        );
+    }
+
     #[test]
     fn an_idle_agents_hum_rests_under_the_agent_limit() {
         let mut b = Brain::new(BUSY, 3.0);

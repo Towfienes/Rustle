@@ -613,6 +613,7 @@ impl Session {
                             .is_some_and(|n| any_matches(&self.cfg.busy_markers, n))
                     }),
                     focused: fg.is_some_and(|f| u.pids.contains(&f)),
+                    asleep: self.consoles.contains_key(&u.key),
                     // agents' terminal UIs hum at 3-9 ms/s when idle and run ~40 when working
                     busy_cpu: self.cfg.workers[u.key.group]
                         .per_process
@@ -846,49 +847,21 @@ impl Session {
         let Some((cycles, con_created)) = process::cpu_cycles(console) else {
             return false;
         };
-        // Freeze the whole tree, not just the root: MCP servers and helpers under an idle agent
-        // kept running (indexing, polling), their CPU made the agent look busy and woke it.
-        let names: HashMap<u32, &str> = procs.iter().map(|p| (p.pid, p.name.as_str())).collect();
-        let tree: Vec<u32> = std::iter::once(root)
-            .chain(unit.pids.iter().copied().filter(|&p| p != root))
-            .filter(|&p| {
-                p != console
-                    && !names
-                        .get(&p)
-                        .is_some_and(|n| matches!(*n, "conhost" | "openconsole"))
-            })
-            .collect();
-        for &pid in &tree {
-            self.remember(pid);
-        }
-        let mut marked = 0;
-        for t in self.file.touched.iter_mut() {
-            if tree.contains(&t.pid) {
-                t.suspended = true;
-                marked += 1;
-            }
-        }
-        if marked == 0 {
+        // Only the root freezes: what runs under it (MCP servers, a dev server, a build) keeps
+        // running, and while it sleeps that work never counts as the agent waking.
+        self.remember(root);
+        let Some(t) = self.file.touched.iter_mut().find(|t| t.pid == root) else {
             return false;
-        }
+        };
+        t.suspended = true;
         self.file.save();
         if !process::suspend(root) {
-            for t in self.file.touched.iter_mut() {
-                if tree.contains(&t.pid) {
-                    t.suspended = false;
-                }
+            if let Some(t) = self.file.touched.iter_mut().find(|t| t.pid == root) {
+                t.suspended = false;
             }
             self.file.save();
             return false;
         }
-        for &pid in &tree[1..] {
-            if !process::suspend(pid)
-                && let Some(t) = self.file.touched.iter_mut().find(|t| t.pid == pid)
-            {
-                t.suspended = false;
-            }
-        }
-        self.file.save();
         self.consoles.insert(
             unit.key,
             Console {
@@ -926,7 +899,7 @@ impl Session {
         let now = self.now();
         for k in &woke {
             self.brain.force(*k, Phase::Working, now);
-            self.wake(*k);
+            self.wake_because(*k, "its terminal got input");
         }
         if !woke.is_empty() {
             self.file.save();
@@ -935,6 +908,10 @@ impl Session {
     }
 
     fn wake(&mut self, k: UnitKey) {
+        self.wake_because(k, "it is busy or in front");
+    }
+
+    fn wake_because(&mut self, k: UnitKey, why: &str) {
         self.consoles.remove(&k);
         let Some(unit) = self.units.get(&k).cloned() else {
             return;
@@ -942,7 +919,10 @@ impl Session {
         for &pid in &unit.pids {
             self.restore_pid(pid);
         }
-        self.note(format!("{} is active again: back to normal", unit.label));
+        self.note(format!(
+            "{} is active again ({why}): back to normal",
+            unit.label
+        ));
     }
 
     fn restore_pid(&mut self, pid: u32) {
