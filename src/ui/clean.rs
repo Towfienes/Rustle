@@ -12,9 +12,6 @@ use eframe::egui::{
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, channel};
 
-/// Seconds to hold "Delete forever".
-const HOLD_SECS: f64 = 1.5;
-
 enum Done {
     Found(Vec<Target>),
     Cleaned(Outcome, How),
@@ -394,7 +391,7 @@ fn review_card(ui: &mut Ui, st: &mut CleanState, review: &[&Target]) {
                 st.run(&ctx, picked.clone(), How::RecycleBin);
             }
             ui.add_space(8.0);
-            if hold_button(ui, st, bytes, idle && bytes > 0) {
+            if hold_button(ui, &hold_label(bytes), &mut st.hold_from, idle && bytes > 0) {
                 let ctx = ui.ctx().clone();
                 st.run(&ctx, picked.clone(), How::Forever);
             }
@@ -411,64 +408,6 @@ fn review_card(ui: &mut Ui, st: &mut CleanState, review: &[&Target]) {
             );
         }
     });
-}
-
-/// "Hold to delete forever": fires once after HOLD_SECS of pressing.
-fn hold_button(ui: &mut Ui, st: &mut CleanState, bytes: u64, enabled: bool) -> bool {
-    let label = if bytes > 0 {
-        format!("Hold to delete forever · {}", fmt_bytes(bytes))
-    } else {
-        "Hold to delete forever".into()
-    };
-    let font = FontId::new(14.0, semibold());
-    let g = ui.painter().layout_no_wrap(label, font, DANGER);
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(g.size().x + 32.0, 36.0), Sense::click_and_drag());
-    let now = ui.input(|i| i.time);
-    let down = enabled && resp.is_pointer_button_down_on();
-    if down {
-        st.hold_from.get_or_insert(now);
-    } else {
-        st.hold_from = None;
-    }
-    let t = st
-        .hold_from
-        .map_or(0.0, |s| ((now - s) / HOLD_SECS).clamp(0.0, 1.0)) as f32;
-    let p = ui.painter();
-    let border = if enabled {
-        DANGER.gamma_multiply(0.7)
-    } else {
-        BORDER
-    };
-    p.rect(
-        rect,
-        8.0,
-        SURFACE,
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-    if t > 0.0 {
-        let fill = Rect::from_min_size(rect.min, vec2(rect.width() * t, rect.height()));
-        p.rect(
-            fill,
-            8.0,
-            DANGER.gamma_multiply(0.28),
-            Stroke::NONE,
-            StrokeKind::Inside,
-        );
-        ui.ctx().request_repaint();
-    }
-    let c = if enabled { DANGER } else { FAINT };
-    p.galley(rect.center() - g.size() / 2.0, g, c);
-    if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Press and hold for 1.5 s. This cannot be undone.");
-    }
-    if t >= 1.0 {
-        st.hold_from = None;
-        return true;
-    }
-    false
 }
 
 fn side(ui: &mut Ui, st: &CleanState, targets: &[Target]) {
@@ -566,6 +505,14 @@ fn side(ui: &mut Ui, st: &CleanState, targets: &[Target]) {
             let _ = std::process::Command::new("notepad.exe").arg(log).spawn();
         }
     });
+}
+
+fn hold_label(bytes: u64) -> String {
+    if bytes > 0 {
+        format!("Hold to delete forever · {}", fmt_bytes(bytes))
+    } else {
+        "Hold to delete forever".into()
+    }
 }
 
 fn ago(secs: u64) -> String {
