@@ -27,41 +27,47 @@ an AI agent halfway through a refactor, a browser with forty tabs, or the editor
 after the match.
 
 Rustle treats those apps as **workers**. While a worker is busy it keeps full speed. Once it has been
-quiet for a few minutes it **rests**: lower CPU priority, Windows efficiency mode and low memory priority.
-Its memory stays where it is, so switching back is instant. Only when your game actually runs short of RAM
-does Rustle **trim** the longest-idle worker. The moment you click back into it, or it starts working
-again, everything returns to normal.
+quiet for a few minutes it **rests**: lower CPU priority, Windows efficiency mode, low memory priority,
+and its memory handed back and held down so it cannot pull it straight back in. An idle AI agent goes
+further and **sleeps**: frozen until you type into its terminal. The moment you click back into an app,
+or it starts working again, everything returns to normal in about a second.
 
 ## Features
 
 - **Always on, zero setup.** Rustle starts with Windows and watches from the tray, using about 2 MB
   of private memory. The window opens on demand; closing it frees its memory.
 - **Game mode turns itself on.** When a game from Steam, Epic, Riot, Xbox, Roblox, GOG, EA or Ubisoft
-  starts, or an app fills the screen for a while, Rustle closes the background apps on your list,
-  pauses Search indexing, SysMain and the print spooler, switches to the High performance power plan,
-  keeps the PC awake and gives the game High priority. Two minutes after the game closes, everything
-  comes back. The tray icon turns amber while it is on, and you can switch it by hand any time.
+  starts, or an app fills the screen for a while, Rustle frees memory from every other process,
+  closes updaters and helpers, pauses nine background services (Search indexing, SysMain, the print
+  spooler and others), switches to its own power plan with every CPU core awake (plugged in only),
+  turns off the Sticky Keys shortcut and gives the game High priority. A card shows each step as it
+  really finishes and ends on the measured result. Two minutes after the game closes, everything comes
+  back. The tray icon turns amber while it is on, and you can switch it by hand any time.
 - **Three rest levels.** *Light* lowers an idle app's priority and keeps its memory (instant to switch
-  back). *Balanced*, the everyday default, also trims apps that stay idle for 10 minutes. *Deep*, the
-  game default, trims as soon as an app rests and clears Windows' standby cache.
+  back). *Balanced*, the everyday default, also hands back the memory of apps idle for 10 minutes.
+  *Deep*, the game default, does it as soon as an app rests.
 - **Work-aware resting.** Every AI agent session (Claude Code, Codex, Gemini, OpenCode, agy), Orca,
   each browser and each editor is watched on its own, together with its child processes. A build or
-  test running underneath (cargo, npm, vitest, msbuild...) keeps it busy.
+  test running underneath (cargo, npm, vitest, msbuild...) keeps it busy. A sleeping agent's dev
+  server or build keeps running; only the agent itself is frozen.
 - **Sleeping browser tabs.** One switch turns on Chrome's Memory Saver, Edge's sleeping tabs and
   Brave's, through the browsers' own policy settings. No extension. Call and music sites
   (Meet, Teams, YouTube Music, Spotify, Discord) never sleep, and the list is yours to edit.
   Off removes it again.
 - **A Task Manager that doesn't lag.** Overview shows live CPU, memory and GPU with history, and every
   process grouped by app, with rest, wake, trim and end task one click away.
-- **See where RAM goes.** Memory shows tiles sized by RAM and coloured by what Rustle is doing with
-  each app. Tiles keep their place until a change is over 15%, so the map does not jump.
-- **Numbers that are real.** "Freed today" is measured as the change in system free memory after each
-  trim, not a sum of guesses. History is kept for 90 days.
+- **See where RAM goes.** Memory has two shelves: apps that are awake, and apps Rustle has put to rest.
+  Rest one and it slides down while its bar shrinks to what it really gave back. **Optimize RAM**
+  frees memory from every process except your game and the app in front, then shows what it got.
+- **Numbers that are real.** "Freed today", every Rest and Trim, and Optimize RAM are measured as the
+  change in memory, not a sum of guesses. If something could not be done, Rustle says why.
+  History is kept for 90 days.
 - **Idle language servers go home.** Resting agent sessions can close their tsserver and other language
   servers, which often hold 300 MB or more each. They restart by themselves the next time they are needed.
-- **A map of your disk.** Disk scans a drive in seconds and shows it as solid blocks sized by space.
-  Point at a block and it opens into its folders; click to go inside. Free space wraps the map as
-  an L, so you see at a glance how much room is left.
+- **A map of your disk.** Disk shows a drive as solid blocks sized by space, with free space wrapped
+  around them as an L. Click a block to go inside, use back and forward (or your mouse's side
+  buttons), and right-click a folder to send it to the Recycle Bin or delete it for good. The last
+  scan opens at once and refreshes itself in the background once it is a day old.
 - **Clean, carefully.** Temporary files, caches and leftovers Windows rebuilds go in one click. Your own
   files (old downloads, `node_modules` and `target` folders of idle projects) are only listed, never
   pre-ticked; "Delete forever" has to be held. Windows, Program Files and AppData of installed apps
@@ -80,8 +86,11 @@ again, everything returns to normal.
 ## Install
 
 1. Download `Rustle.exe` from the [latest release](https://github.com/Towfienes/Rustle/releases/latest).
-2. Put it somewhere permanent, for example `%LOCALAPPDATA%\Programs\Rustle\`.
-3. Run it and accept the Windows prompt once. From then on it starts with Windows by itself.
+2. Run it and accept the Windows prompt once.
+
+That is all. Rustle installs itself to `%LOCALAPPDATA%\Programs\Rustle\`, adds itself to the Start
+menu and to Windows' **Installed apps**, and starts with Windows from then on. Running a newer
+download later updates it in place.
 
 The executable is not code-signed, so Windows SmartScreen may warn on first launch.
 Choose **More info → Run anyway**, or build it yourself.
@@ -91,22 +100,23 @@ Choose **More info → Run anyway**, or build it yourself.
 | State | When | What Rustle does |
 | --- | --- | --- |
 | **Working** | In front, running a build or test, or using CPU | Nothing. Full speed. |
-| **Resting** | Quiet for its idle time (3 min for agents and editors, 2 min for browsers) | Below-normal priority, efficiency mode, low memory priority. Memory stays in RAM. |
-| **Trimmed** | Balanced: idle 10 min. Deep: as soon as it rests. Any level: free RAM below the floor | Its pages move out of RAM, longest-idle unit first, one every 15 s. |
+| **Resting** | Quiet for its idle time (3 min for agents and editors, 2 min for browsers) | Below-normal priority, efficiency mode, low memory priority. An idle agent is frozen (asleep). |
+| **Trimmed** | Balanced: idle 10 min. Deep: as soon as it rests. Any level: free RAM below the floor | Its memory goes back and is held under a cap (a quarter of what it had, 48-256 MB) until it wakes. |
 
-A unit wakes up the instant it is focused or busy again.
+A unit wakes up the instant it is focused or busy again; a sleeping agent wakes when you type into
+its terminal.
 
-"Busy" means the session itself averaged more than 10 ms of CPU per second over the last 30 seconds,
-or its whole process tree more than 100 ms/s. CPU is measured in exact cycles, not in Windows' 15.6 ms
+"Busy" means the session itself averaged more than 10 ms of CPU per second over the last 30 seconds
+(20 ms/s for agents), or its whole process tree more than 100 ms/s. CPU is measured in exact cycles, not in Windows' 15.6 ms
 timer steps, which make idle apps look busy. Measured on a real machine: an idle Claude Code session
 sits around 0.5 to 8 ms/s with an occasional redraw spike; one that is thinking or writing stays at
 20 to 30 ms/s, because its spinner and output keep redrawing. The threshold is adjustable.
 
 ## Screenshots
 
-| Memory | Settings |
+| Memory | Disk |
 | --- | --- |
-| <img src="docs/screenshot-memory.png" alt="Memory page: a RAM bar with the floor marked and tiles sized by RAM"> | <img src="docs/screenshot-settings.png" alt="Settings page with rest levels and game mode"> |
+| <img src="docs/screenshot-memory.png" alt="Memory page: a RAM bar with the floor marked, apps awake on one shelf and resting apps on the shelf below"> | <img src="docs/screenshot-disk.png" alt="Disk page: the C drive as blocks sized by space, free space wrapped around them"> |
 
 ## Build from source
 
@@ -127,9 +137,12 @@ Command-line roles of the same executable:
 | `Rustle.exe` | Opens the window |
 | `Rustle.exe --watch` | Starts the background watcher in the tray |
 | `Rustle.exe --restore` | Stops the watcher and puts everything back |
+| `Rustle.exe --uninstall` | The farewell window: puts everything back and removes Rustle |
 
-For UI work, `RUSTLE_NO_ELEVATE=1` opens the window without admin rights (system changes will fail),
-and `RUSTLE_PAGE=memory|debloat|settings|lists` opens a specific page.
+A build from `target\` never installs itself. For UI work, `RUSTLE_NO_ELEVATE=1` opens the window
+without admin rights (system changes will fail), `RUSTLE_PAGE=memory|disk|debloat|settings|lists`
+opens a specific page, and `RUSTLE_FAREWELL_DEMO=1` with `--uninstall` plays the farewell without
+removing anything.
 
 ### Project layout
 
@@ -145,7 +158,11 @@ src/
     brain.rs       rest / wake / trim policy and rest levels         (pure, tested)
     games.rs       game detection and game mode on/off               (pure, tested)
     history.rs     freed memory, rests and game sessions over time   (pure, tested)
-    treemap.rs     squarified treemap and stable tile order          (pure, tested)
+    ram.rs         memory caps for resting apps, click results       (pure, tested)
+    disk.rs        disk tree, blocks, saved scans, navigation        (pure, tested)
+    clean.rs       clean-up tiers and the blocklist                  (pure, tested)
+    install.rs     install folder, Installed apps entry, goodbye     (pure, tested)
+    treemap.rs     squarified treemap and stable row order           (pure, tested)
     command.rs     requests from the window to the watcher
     session.rs     applies the policy to the system
     status.rs      files shared between the watcher and the window
@@ -156,8 +173,12 @@ src/
     system.rs      elevation, tasks, services, power plans, drives
     browsers.rs    tab sleep through browser policies, with backup
     gpu.rs         GPU load from performance counters (window only)
+    scan.rs        parallel disk scan
+    clean.rs       finding and deleting clean-up items
+    installed.rs   installed apps and their own uninstallers
+    install.rs     installing Rustle, Installed apps entry, self-removal
     tray.rs        notification-area icon, menu and balloons
-  ui/              egui window: theme, overview, memory, debloat, settings, lists
+  ui/              egui window: theme, pages, game mode card, farewell
 assets/fonts/      Inter (SIL Open Font License)
 ```
 
@@ -171,18 +192,25 @@ Everything Rustle writes lives in `%APPDATA%\Rustle\`:
 - `history.json`: freed memory, rests and game sessions, 90 days
 - `tab-sleep-backup.json`: browser policy values from before tab sleep was turned on
 - `commands\`: requests from the window, picked up by the watcher at once
+- `boost.json`: the steps of the last game mode switch, for the card
 - `debloat-backup.json`: every debloat change with its previous value
+- `disk-C.bin`: the last disk scan, so Disk opens at once
+- `deletions.log`: everything Clean or Disk deleted
 
 ## Uninstall
 
-1. **Settings → Browser tabs** off, then **Debloat → Undo all** if you want every change reverted.
-2. **Settings → Start with Windows** and **Skip the UAC prompt** off, which remove both scheduled tasks.
-3. Right-click the tray icon, **Quit Rustle (put everything back)**.
-4. Delete `Rustle.exe` and `%APPDATA%\Rustle\`.
+Open **Settings → Apps → Installed apps**, find Rustle and choose **Uninstall**. Rustle wakes every
+resting app, puts services and the power plan back, turns tab sleep off, then removes its tasks, its
+data, its Installed apps entry, its shortcuts and finally itself. Nothing stays behind.
+
+Your Debloat changes stay unless you tick **Also undo the Windows tweaks** in that window: you chose
+them, so removing Rustle does not undo them on its own.
 
 ## FAQ
 
-**Does it close my agents?** No. Resting agents are frozen or trimmed, never closed. In game mode only updaters and helpers on your "closed in game mode" list are closed, and they reopen after.
+**Does it close my agents?** No. Idle agents are frozen (asleep) and wake the moment you type into
+their terminal; nothing they were doing is lost. In game mode only updaters and helpers on your
+"closed in game mode" list are closed, and they reopen after.
 
 **Will switching back to a trimmed app be slow?** About a second while Windows pages it back in.
 On the Light level nothing is trimmed until memory actually runs short.

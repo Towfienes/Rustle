@@ -2,7 +2,8 @@
 
 Windows system companion in Rust. Rests idle worker apps (AI agents, Orca, browsers, editors) instead of
 killing them, and switches to game mode by itself when a game starts. One exe, three roles:
-`Rustle.exe` (egui window), `--watch` (always-on tray watcher, ~2 MB private), `--restore`.
+`Rustle.exe` (egui window), `--watch` (always-on tray watcher, ~2 MB private), `--restore`,
+`--uninstall` (farewell window; Windows' Installed apps runs it).
 
 ## Build and check
 - Toolchain: Rust stable, MSVC target (`x86_64-pc-windows-msvc`). `cargo` lives in `%USERPROFILE%\.cargo\bin`;
@@ -12,7 +13,7 @@ killing them, and switches to game mode by itself when a game starts. One exe, t
 - `cargo build --release` fails while a Rustle process holds the exe: run `Rustle.exe --restore` first.
 
 ## Layout
-See README "Project layout". Pure, unit-tested logic lives in `src/engine/{units,brain,games,history,treemap,disk,clean}.rs`;
+See README "Project layout". Pure, unit-tested logic lives in `src/engine/{units,brain,games,history,treemap,disk,clean,ram,install}.rs`;
 keep Win32 calls out of them. Spec Kit: constitution in `.specify/memory/`, specs in `specs/`. Win32 bindings are hand-written in `src/sys/ffi.rs` (no `windows` crate).
 egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate source before using egui APIs.
 
@@ -61,6 +62,21 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   deleting: 8.3 names like `TOWFIE~1` once slipped past the AppData rule.
 - Memory page is two shelves (Awake / Asleep), not a treemap; the mode card opens a menu on
   click, it never flips the mode by itself.
+- Resting apps are trimmed and held under a hard working-set cap (`engine::ram::cap_for`: a
+  quarter of what they held, 48-256 MB), recorded in session.json first, lifted on wake or
+  restore; never the app in front. Optimize RAM skips the app in front and flushes the modified
+  list; the standby cache is only purged under 1 GB free. Every Rest/Trim/Wake click gets a
+  measured answer or the reason it failed (`status.actions`).
+- Install: run from anywhere but `%LOCALAPPDATA%\Programs\Rustle` (and not a cargo build under
+  `target\`), the exe copies itself there, adds a Start menu shortcut and an HKCU Installed apps
+  entry (`sys/install.rs`), then starts the installed copy. Updates rename the running exe to
+  Rustle.old.exe; the window restarts a watcher whose `status.version` differs. Uninstall is the
+  farewell window (`ui/farewell.rs`): stop the watcher (puts everything back), tab sleep off,
+  Debloat undo only if ticked (off by default), tasks, `%APPDATA%\Rustle`, entry and shortcuts,
+  then a `cmd` deletes Rustle's two exe files and the folder if empty once the window closes.
+- New-install defaults are generic (updaters, helpers, background downloaders); saved configs keep
+  their lists. No MAX boost. The window reloads config.toml when its mtime changes, so an edit
+  made elsewhere is not overwritten by the next Settings change.
 - No network code. No telemetry.
 - Named Lullaram before 0.1.0; `config::data_dir` moves `%APPDATA%\Lullaram` to `Rustle` once.
 - Brand "Patina" (Figma page "Rustle v2"): graphite surfaces, copper = working/primary, verdigris =
@@ -69,7 +85,9 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 
 ## Dev tricks
 - `RUSTLE_NO_ELEVATE=1` opens the window (or `--watch`) without admin;
-  `RUSTLE_PAGE=memory|debloat|settings|lists` opens a page.
+  `RUSTLE_PAGE=memory|disk|debloat|settings|lists` opens a page;
+  `RUSTLE_FAREWELL_DEMO=1` with `--uninstall` plays the farewell steps without touching anything.
+  Never click Remove in the farewell without the demo flag on a real machine.
 - Live state for debugging: `%APPDATA%\Rustle\status.json` (units, phases, log). Config: `config.toml` there;
   a saved config overrides new defaults, so check it after changing a default.
 - Screenshots for docs/: capture the window with `PrintWindow` (works when it is behind other windows).
