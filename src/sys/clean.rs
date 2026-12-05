@@ -55,6 +55,17 @@ fn env(name: &str) -> PathBuf {
         .unwrap_or_default()
 }
 
+/// The path as Windows really names it: long names (no "TOWFIE~1"), links followed. The rules
+/// compare names, so a short or linked spelling must never slip past them. None if it is gone.
+fn real(p: &Path) -> Option<PathBuf> {
+    let c = std::fs::canonicalize(p).ok()?;
+    let s = c.to_string_lossy();
+    Some(match s.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => PathBuf::from(format!(r"\\{rest}")),
+        None => PathBuf::from(s.trim_start_matches(r"\\?\")),
+    })
+}
+
 pub fn places() -> Places {
     let mut system = vec![
         env("ProgramFiles"),
@@ -62,10 +73,12 @@ pub fn places() -> Places {
         env("ProgramData"),
     ];
     system.retain(|p| !p.as_os_str().is_empty());
+    // spelled the way `real` spells the paths they are compared with
+    let long = |p: PathBuf| real(&p).unwrap_or(p);
     Places {
-        windows: env("WINDIR"),
-        system,
-        profile: env("USERPROFILE"),
+        windows: long(env("WINDIR")),
+        system: system.into_iter().map(long).collect(),
+        profile: long(env("USERPROFILE")),
     }
 }
 
@@ -629,7 +642,8 @@ pub fn clean_with(t: &Target, how: How, step: &mut dyn FnMut(u64)) -> Outcome {
         ),
     };
     for (path, bytes, files) in list {
-        if !clean::allowed(&path, &roots, &places) {
+        let roots_real: Vec<PathBuf> = roots.iter().filter_map(|r| real(r)).collect();
+        if !real(&path).is_some_and(|p| clean::allowed(&p, &roots_real, &places)) {
             o.skipped += 1;
         } else if remove(&path, how) {
             log(how, &path, bytes);
@@ -639,6 +653,27 @@ pub fn clean_with(t: &Target, how: How, step: &mut dyn FnMut(u64)) -> Outcome {
             o.skipped += 1;
         }
         step(bytes);
+    }
+    o
+}
+
+/// Delete what the user ticked on the Disk map. Each path is checked against
+/// `engine::clean::disk_refusal` again right here, a whole git repo with changes not committed
+/// is left alone, and every deletion is logged. `step` gets the bytes handled after each one.
+pub fn delete_picked(paths: &[(PathBuf, u64)], how: How, step: &mut dyn FnMut(u64)) -> Outcome {
+    let places = places();
+    let mut o = Outcome::default();
+    for (path, bytes) in paths {
+        let refused = real(path).is_none_or(|p| clean::disk_refusal(&p, &places).is_some())
+            || (path.join(".git").exists() && git_dirty(path));
+        if !refused && remove(path, how) {
+            log(how, path, *bytes);
+            o.bytes += bytes;
+            o.items += 1;
+        } else {
+            o.skipped += 1;
+        }
+        step(*bytes);
     }
     o
 }
@@ -750,5 +785,16 @@ mod tests {
                 p.display()
             );
         }
+    }
+
+    #[test]
+    fn disk_delete_refuses_apps_data_and_keeps_the_file() {
+        // the temp folder sits in AppData, which the Disk map must never delete from
+        let f = std::env::temp_dir().join(format!("rustle-disk-{}.txt", std::process::id()));
+        std::fs::write(&f, b"keep me").unwrap();
+        let o = delete_picked(&[(f.clone(), 7)], How::Forever, &mut |_| {});
+        assert_eq!((o.items, o.skipped), (0, 1));
+        assert!(f.exists(), "a refused path must stay");
+        let _ = std::fs::remove_file(&f);
     }
 }

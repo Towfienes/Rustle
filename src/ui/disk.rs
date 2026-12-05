@@ -3,13 +3,17 @@
 
 use super::theme::*;
 use super::{App, page_title};
+use crate::config::DiskDelete;
 use crate::engine::disk::{self, Block, BlockKind, Dir, fmt_bytes, group_digits};
 use crate::engine::treemap;
+use crate::sys::clean::{How, Outcome};
 use crate::sys::scan::{self, Progress};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, pos2, vec2,
 };
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, channel};
@@ -45,6 +49,15 @@ pub struct DiskState {
     all_levels: bool,
     /// The block clicked and when, so the next level grows out of it.
     zoom: Option<(Rect, f64)>,
+    /// Ticked for deletion: full path -> bytes.
+    picked: BTreeMap<String, u64>,
+    /// The "how should I delete these" dialog is open.
+    confirm: bool,
+    dont_ask: bool,
+    /// (bytes done, bytes total) while deleting.
+    deleting: Option<Arc<std::sync::Mutex<(u64, u64)>>>,
+    del_rx: Option<Receiver<(Outcome, How)>>,
+    note: Option<String>,
 }
 
 impl DiskState {
@@ -81,7 +94,59 @@ impl DiskState {
         self.space = drive_space(drive);
     }
 
-    fn poll(&mut self) {
+    fn delete(&mut self, ctx: &egui::Context, how: How) {
+        let list: Vec<(PathBuf, u64)> = self
+            .picked
+            .iter()
+            .map(|(p, b)| (PathBuf::from(p), *b))
+            .collect();
+        let total: u64 = list.iter().map(|x| x.1).sum::<u64>().max(1);
+        let prog = Arc::new(std::sync::Mutex::new((0u64, total)));
+        let (tx, rx) = channel();
+        let (pp, c) = (prog.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let o = crate::sys::clean::delete_picked(&list, how, &mut |b| {
+                if let Ok(mut g) = pp.lock() {
+                    g.0 += b;
+                }
+                c.request_repaint();
+            });
+            let _ = tx.send((o, how));
+            c.request_repaint();
+        });
+        self.deleting = Some(prog);
+        self.del_rx = Some(rx);
+        self.confirm = false;
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        if let Some((o, how)) = self.del_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.del_rx = None;
+            self.deleting = None;
+            self.picked.clear();
+            let verb = if how == How::RecycleBin {
+                "Moved to the Recycle Bin"
+            } else {
+                "Deleted"
+            };
+            let mut n = format!(
+                "{verb}: {} item{} · {}",
+                o.items,
+                if o.items == 1 { "" } else { "s" },
+                fmt_bytes(o.bytes)
+            );
+            if o.skipped > 0 {
+                n.push_str(&format!(
+                    " · {} left alone (in use, protected or a repo with changes)",
+                    o.skipped
+                ));
+            }
+            self.note = Some(n);
+            // the map is out of date now: read the drive again
+            let (drive, keep) = (self.drive.clone(), self.path.clone());
+            self.start(ctx, &drive);
+            self.path = keep;
+        }
         if let Some(d) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.root = Some(Arc::new(d));
             self.rx = None;
@@ -161,7 +226,7 @@ fn base_color(b: &Block, i: usize) -> Color32 {
 pub fn show(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let st = &mut app.disk;
-    st.poll();
+    st.poll(&ctx);
     if st.root.is_none() && st.progress.is_none() {
         st.start(&ctx, &system_drive());
     }
@@ -221,7 +286,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
         ui.add_space(16.0);
         ui.allocate_ui(vec2(side_w, height), |ui| {
-            side_panel(ui, &app.disk, &root, hovered.as_ref());
+            ui.vertical(|ui| {
+                selection_card(ui, app);
+                side_panel(ui, &app.disk, &root, hovered.as_ref());
+            });
         });
     });
 }
@@ -341,6 +409,7 @@ fn map(ui: &mut Ui, st: &mut DiskState, root: &Arc<Dir>) -> Option<(Block, usize
         ui.ctx()
             .animate_bool_with_time(ui.scope_id().with("disk-any"), over.is_some(), 0.12);
     let mut clicked = None;
+    let places = crate::sys::clean::places();
     for (i, (b, r)) in blocks.iter().zip(&rects).enumerate() {
         let r = r.shrink(1.5);
         if r.width() < 1.0 || r.height() < 1.0 {
@@ -438,14 +507,87 @@ fn map(ui: &mut Ui, st: &mut DiskState, root: &Arc<Dir>) -> Option<(Block, usize
             resp.clone()
                 .on_hover_text(format!("{}\n{}", b.label, fmt_bytes(b.bytes)));
         }
-        if resp.clicked() && opens {
-            clicked = Some((i, r));
-        }
         let full = match b.kind {
             BlockKind::Dir(di) => dir.dirs.get(di).map(|_| st.full_path(Some(&b.label))),
             BlockKind::File => Some(st.full_path(Some(&b.label))),
             _ => None,
         };
+        // a tick box in the corner: on the block you point at, or on all once one is ticked
+        let mut ticked_now = false;
+        if let Some(path) = &full
+            && r.width() >= 30.0
+            && r.height() >= 26.0
+        {
+            let picked = st.picked.contains_key(path);
+            let refusal = crate::engine::clean::disk_refusal(std::path::Path::new(path), &places);
+            let show_box = picked || mine || !st.picked.is_empty();
+            if show_box {
+                let bx =
+                    Rect::from_min_size(pos2(r.right() - 24.0, r.top() + 6.0), vec2(18.0, 18.0));
+                let tick = ui
+                    .interact(bx.expand(4.0), id.with("tick"), Sense::click())
+                    .on_hover_cursor(if refusal.is_some() {
+                        egui::CursorIcon::NotAllowed
+                    } else {
+                        egui::CursorIcon::PointingHand
+                    });
+                let tick = match refusal {
+                    Some(why) => tick.on_hover_text(why),
+                    None => tick.on_hover_text(if picked { "Untick" } else { "Tick to delete" }),
+                };
+                let p = ui.painter();
+                if picked {
+                    p.rect(bx, 5.0, ACCENT, Stroke::NONE, StrokeKind::Inside);
+                    p.line_segment(
+                        [
+                            bx.left_center() + vec2(4.0, 0.0),
+                            bx.center_bottom() + vec2(-1.0, -5.0),
+                        ],
+                        Stroke::new(2.0, ON_ACCENT),
+                    );
+                    p.line_segment(
+                        [
+                            bx.center_bottom() + vec2(-1.0, -5.0),
+                            bx.right_top() + vec2(-4.0, 5.0),
+                        ],
+                        Stroke::new(2.0, ON_ACCENT),
+                    );
+                } else {
+                    let edge = if refusal.is_some() {
+                        mix(fill, BG, 0.3)
+                    } else {
+                        mix(fill, TEXT, 0.6)
+                    };
+                    p.rect(
+                        bx,
+                        5.0,
+                        mix(fill, BG, 0.35),
+                        Stroke::new(1.5, edge),
+                        StrokeKind::Inside,
+                    );
+                }
+                if tick.clicked() && refusal.is_none() {
+                    ticked_now = true;
+                    if picked {
+                        st.picked.remove(path);
+                    } else {
+                        st.picked.insert(path.clone(), b.bytes);
+                    }
+                }
+            }
+            if picked {
+                ui.painter().rect(
+                    r,
+                    6.0,
+                    Color32::TRANSPARENT,
+                    Stroke::new(2.0, ACCENT),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+        if resp.clicked() && opens && !ticked_now {
+            clicked = Some((i, r));
+        }
         if let Some(path) = full {
             let is_file = b.kind == BlockKind::File;
             resp.context_menu(|ui| {
@@ -662,4 +804,159 @@ fn open_in_explorer(path: &str, select: bool) {
         c.arg(path);
     }
     let _ = c.spawn();
+}
+
+/// What is ticked, and the one Delete button. The first Delete asks how (Recycle Bin or for
+/// good) with a "don't ask again"; after that, Delete just does the remembered thing.
+fn selection_card(ui: &mut Ui, app: &mut App) {
+    let ctx = ui.ctx().clone();
+    if let Some(prog) = app.disk.deleting.clone() {
+        let (done, total) = prog.lock().map_or((0, 1), |g| *g);
+        let frac = (done as f64 / total.max(1) as f64).clamp(0.0, 1.0) as f32;
+        let shown = ctx.animate_value_with_time(egui::Id::unique("disk-del"), frac, 0.3);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Deleting…").size(15.0).family(semibold()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{:.0}%", shown * 100.0))
+                            .family(medium())
+                            .color(ACCENT),
+                    );
+                });
+            });
+            ui.add_space(8.0);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+            ui.painter().rect_filled(r, 3.0, BORDER);
+            ui.painter().rect_filled(
+                Rect::from_min_size(r.min, vec2(r.width() * shown, 6.0)),
+                3.0,
+                ACCENT,
+            );
+            ui.add_space(6.0);
+            ui.label(dim(format!("{} of {}", fmt_bytes(done), fmt_bytes(total))));
+        });
+        ui.add_space(12.0);
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        return;
+    }
+    if let Some(n) = &app.disk.note {
+        ui.label(RichText::new(n).size(12.5).color(REST));
+        ui.add_space(8.0);
+    }
+    if app.disk.picked.is_empty() {
+        return;
+    }
+    let n = app.disk.picked.len();
+    let bytes: u64 = app.disk.picked.values().sum();
+    let mode = app.cfg.disk_delete;
+    let mut go: Option<How> = None;
+    card(ui, |ui| {
+        eyebrow(ui, "Ticked");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            big_number(ui, &fmt_bytes(bytes), "", 26.0);
+            ui.label(dim(format!("{n} item{}", if n == 1 { "" } else { "s" })));
+        });
+        ui.add_space(6.0);
+        for path in app.disk.picked.keys().take(4) {
+            let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+            let g = elide(
+                ui,
+                name,
+                FontId::new(12.5, FontFamily::Proportional),
+                ui.available_width(),
+                DIM,
+            );
+            ui.label(g).on_hover_text(path);
+        }
+        if n > 4 {
+            ui.label(dim(format!("and {} more", n - 4)).size(12.0));
+        }
+        ui.add_space(10.0);
+        let label = format!("Delete {n} item{}", if n == 1 { "" } else { "s" });
+        let tone = if mode == DiskDelete::Forever {
+            Tone::Danger
+        } else {
+            Tone::Primary
+        };
+        ui.horizontal(|ui| {
+            if button(ui, &label, tone, true).clicked() {
+                match mode {
+                    DiskDelete::Ask => app.disk.confirm = true,
+                    DiskDelete::RecycleBin => go = Some(How::RecycleBin),
+                    DiskDelete::Forever => go = Some(How::Forever),
+                }
+            }
+            if button(ui, "Clear", Tone::Quiet, true).clicked() {
+                app.disk.picked.clear();
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(match mode {
+                DiskDelete::Ask => "You choose Recycle Bin or for good.",
+                DiskDelete::RecycleBin => {
+                    "Goes to the Recycle Bin without asking. Change it in Settings."
+                }
+                DiskDelete::Forever => "Deletes for good without asking. Change it in Settings.",
+            })
+            .size(11.5)
+            .color(FAINT),
+        );
+    });
+    ui.add_space(12.0);
+    if app.disk.confirm {
+        let mut close = false;
+        egui::Modal::new(egui::Id::unique("disk-delete")).show(&ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(
+                RichText::new(format!(
+                    "Delete {n} item{} · {}?",
+                    if n == 1 { "" } else { "s" },
+                    fmt_bytes(bytes)
+                ))
+                .size(18.0)
+                .family(semibold()),
+            );
+            ui.add_space(4.0);
+            ui.label(dim(
+                "The Recycle Bin keeps them until you empty it. Deleting for good frees the space now and cannot be undone.",
+            ));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if button(ui, "Move to Recycle Bin", Tone::Primary, true).clicked() {
+                    go = Some(How::RecycleBin);
+                }
+                if button(ui, "Delete for good", Tone::Danger, true).clicked() {
+                    go = Some(How::Forever);
+                }
+                if button(ui, "Cancel", Tone::Quiet, true).clicked() {
+                    close = true;
+                }
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                toggle(ui, &mut app.disk.dont_ask);
+                ui.label(dim("Don't ask again: Delete does this every time"));
+            });
+        });
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            app.disk.confirm = false;
+        }
+        if let Some(how) = go
+            && app.disk.dont_ask
+        {
+            app.cfg.disk_delete = match how {
+                How::RecycleBin => DiskDelete::RecycleBin,
+                How::Forever => DiskDelete::Forever,
+            };
+            app.save_cfg();
+        }
+    }
+    if let Some(how) = go {
+        app.disk.note = None;
+        app.disk.delete(&ctx, how);
+    }
 }

@@ -69,6 +69,14 @@ fn yes() -> bool {
     true
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DiskDelete {
+    #[default]
+    Ask,
+    RecycleBin,
+    Forever,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -111,6 +119,8 @@ pub struct Config {
     pub tab_sleep: bool,
     /// Sites a browser must never put to sleep (calls, music).
     pub never_sleep_sites: Vec<String>,
+    /// What Delete on the Disk map does: ask each time, or the choice remembered.
+    pub disk_delete: DiskDelete,
     /// Create the elevated scheduled task so launches skip UAC.
     pub skip_uac: bool,
     /// Start the watcher at sign-in.
@@ -221,6 +231,7 @@ impl Default for Config {
             game_level: RestLevel::Deep,
             trim_after_secs: 600,
             tab_sleep: false,
+            disk_delete: DiskDelete::Ask,
             never_sleep_sites: strings(&[
                 "meet.google.com",
                 "teams.microsoft.com",
