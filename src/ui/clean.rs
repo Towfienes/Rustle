@@ -20,8 +20,20 @@ enum Done {
     Cleaned(Outcome, How),
 }
 
+/// Where a clean is, shared with the worker thread.
+#[derive(Default)]
+struct Progress {
+    total: u64,
+    done: u64,
+    freed: u64,
+    step: usize,
+    steps: usize,
+    current: String,
+}
+
 #[derive(Default)]
 pub struct CleanState {
+    progress: std::sync::Arc<std::sync::Mutex<Progress>>,
     targets: Option<Vec<Target>>,
     rx: Option<Receiver<Done>>,
     busy: Option<&'static str>,
@@ -71,13 +83,34 @@ impl CleanState {
     fn run(&mut self, ctx: &egui::Context, picked: Vec<Target>, how: How) {
         let (tx, rx) = channel();
         let c = ctx.clone();
+        let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress {
+            total: picked.iter().map(|t| t.bytes).sum::<u64>().max(1),
+            steps: picked.len(),
+            ..Default::default()
+        }));
+        self.progress = progress.clone();
         std::thread::spawn(move || {
             let mut total = Outcome::default();
-            for t in &picked {
-                let o = clean::clean(t, how);
+            for (i, t) in picked.iter().enumerate() {
+                if let Ok(mut p) = progress.lock() {
+                    p.step = i + 1;
+                    p.current = t.title.clone();
+                }
+                let start = progress.lock().map_or(0, |p| p.done);
+                let mut seen = 0u64;
+                let o = clean::clean_with(t, how, &mut |b| {
+                    seen += b;
+                    if let Ok(mut p) = progress.lock() {
+                        p.done = start + seen.min(t.bytes);
+                    }
+                });
                 total.bytes += o.bytes;
                 total.items += o.items;
                 total.skipped += o.skipped;
+                if let Ok(mut p) = progress.lock() {
+                    p.done = start + t.bytes;
+                    p.freed = total.bytes;
+                }
             }
             let _ = tx.send(Done::Cleaned(total, how));
             c.request_repaint();
@@ -156,7 +189,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         "Nothing is deleted until you press a button. Every deletion is written to deletions.log.",
     ));
     ui.add_space(12.0);
-    if let Some(r) = &st.result {
+    if st.busy == Some("Cleaning") {
+        progress_card(ui, st);
+        ui.add_space(14.0);
+    } else if let Some(r) = &st.result {
         ui.label(RichText::new(r).size(13.5).color(REST));
         ui.add_space(8.0);
     }
@@ -668,4 +704,68 @@ fn apps_card(ui: &mut Ui, st: &mut CleanState) {
             }
         }
     });
+}
+
+/// While a clean runs: a bar that follows the bytes handled, the item being cleaned, and a
+/// light sweep so the window plainly is not frozen even when one folder takes a while.
+fn progress_card(ui: &mut Ui, st: &CleanState) {
+    let (frac, step, steps, current, freed) =
+        st.progress
+            .lock()
+            .map_or((0.0, 0, 0, String::new(), 0), |p| {
+                (
+                    (p.done as f64 / p.total as f64).clamp(0.0, 1.0) as f32,
+                    p.step,
+                    p.steps,
+                    p.current.clone(),
+                    p.freed,
+                )
+            });
+    let ctx = ui.ctx().clone();
+    let shown = ctx.animate_value_with_time(egui::Id::unique("clean-progress"), frac, 0.35);
+    let t = ctx.input(|i| i.time) as f32;
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(
+                RichText::new(format!("Cleaning {current}"))
+                    .size(15.0)
+                    .family(semibold()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{:.0}%", shown * 100.0))
+                        .size(15.0)
+                        .family(medium())
+                        .color(ACCENT),
+                );
+            });
+        });
+        ui.add_space(10.0);
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 8.0), Sense::hover());
+        let p = ui.painter();
+        p.rect(rect, 4.0, SURFACE_HI, Stroke::NONE, StrokeKind::Inside);
+        let fill = Rect::from_min_size(rect.min, vec2(rect.width() * shown, rect.height()));
+        p.rect(fill, 4.0, ACCENT, Stroke::NONE, StrokeKind::Inside);
+        // a soft highlight sweeping along the filled part
+        if fill.width() > 24.0 {
+            let x = fill.left() + (t * 0.8).fract() * fill.width();
+            let glow =
+                Rect::from_center_size(pos2(x, fill.center().y), vec2(36.0, 8.0)).intersect(fill);
+            p.rect(
+                glow,
+                4.0,
+                mix(ACCENT, TEXT, 0.35),
+                Stroke::NONE,
+                StrokeKind::Inside,
+            );
+        }
+        ui.add_space(8.0);
+        ui.label(dim(format!(
+            "Step {step} of {steps} · {} freed so far · you can keep using your PC",
+            fmt_bytes(freed)
+        )));
+    });
+    ctx.request_repaint_after(std::time::Duration::from_millis(33));
 }
