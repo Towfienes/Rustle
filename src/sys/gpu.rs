@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! GPU load from the "GPU Engine" performance counters, the same source Task Manager uses.
 //! Only the window opens this (pdh pulls in a few MB); the watcher never does.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Disk: what fills a drive, as blocks. Each folder is one solid block; click to step inside,
 //! ‹ › (or the mouse's back/forward buttons, Backspace, a click on empty space) to come back.

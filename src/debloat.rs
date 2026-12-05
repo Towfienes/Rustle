@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Debloat: scan this PC for startup entries, updater tasks, auto-start services and
 //! Windows nags, and let the user switch each one off (and back on).

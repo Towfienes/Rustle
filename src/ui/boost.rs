@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! The game mode card. It shows what the watcher is really doing as it switches game mode
 //! on or off: each step from boost.json ticks off when it actually finishes, with its own
