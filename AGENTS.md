@@ -42,6 +42,10 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   blocklist (Windows, Program Files, ProgramData, drive roots, installed apps' AppData, cloud-only
   files, dirty git repos). Every deletion goes to deletions.log. Apps are only removed by their own
   uninstaller (`sys/installed.rs`); Store apps by Remove-AppxPackage from a fixed list (`sys/appx.rs`).
+- Debloat never switches off what the PC needs (`debloat::NEEDED`: laptop battery/fan tools like G-Helper,
+  mouse/keyboard/touchpad/sound apps, Vietnamese typing, sign-in, antivirus): `optimize` refuses it, the
+  switch is locked, and if it is off already a banner offers it back. `PERSONAL` (VPN, passwords, file sync)
+  is never suggested but may be switched by hand. Learned when the "helper" heuristic took GHelper.
 - Debloat presets (WinUtil-based) only add switches and never touch startup apps or services;
   Apply makes a restore point first (Windows allows one a day; failure is reported, not fatal).
 - Resting agents sleep: their root process is suspended, only when its console host is known

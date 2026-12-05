@@ -135,6 +135,13 @@ impl StartupState {
     }
 
     fn set(&mut self, a: &App1, off: bool) {
+        if off && let Some(why) = a.item.needed {
+            self.note = Some(format!(
+                "{} stays: your PC needs it for {why}.",
+                a.item.title
+            ));
+            return;
+        }
         if off == a.item.optimized {
             self.pending.remove(&a.item.id);
         } else {
@@ -381,7 +388,9 @@ fn block_w(mb: f64) -> f32 {
 }
 
 fn block_fill(a: &App1, shelf: bool) -> Color32 {
-    if shelf {
+    if shelf && a.item.needed.is_some() {
+        mix(SURFACE_HI, WARN, 0.22)
+    } else if shelf {
         mix(SURFACE_HI, REST, 0.12)
     } else if a.item.recommended {
         mix(SURFACE_HI, ACCENT, 0.32)
@@ -471,11 +480,19 @@ fn blocks(
         let g = elide(ui, &a.item.title, FontId::new(13.0, semibold()), tw, TEXT);
         ui.painter().galley(r.min + vec2(12.0, 9.0), g, TEXT);
         let mut sub = ram_label(a.ram_mb);
-        if a.item.recommended && !shelf {
+        let mut sub_color = DIM;
+        if let Some(why) = a.item.needed {
+            if shelf {
+                sub = format!("needed for {why} · click to put back");
+                sub_color = WARN;
+            } else {
+                sub.push_str(&format!(" · needed for {why}"));
+            }
+        } else if a.item.recommended && !shelf {
             sub.push_str(" · rarely needed at start");
         }
-        let g = elide(ui, &sub, FontId::new(11.5, medium()), tw, DIM);
-        ui.painter().galley(r.min + vec2(12.0, 29.0), g, DIM);
+        let g = elide(ui, &sub, FontId::new(11.5, medium()), tw, sub_color);
+        ui.painter().galley(r.min + vec2(12.0, 29.0), g, sub_color);
         let resp = resp.on_hover_text(format!("{}\n{}", a.item.title, a.item.detail));
         if resp.drag_started() {
             st.dragging = Some(a.item.id.clone());
