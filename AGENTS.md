@@ -45,7 +45,13 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   Apply makes a restore point first (Windows allows one a day; failure is reported, not fatal).
 - Resting agents sleep: their root process is suspended, only when its console host is known
   (recorded in session.json first). While any agent sleeps the watcher polls that console's CPU
-  cycles every 0.5 s; typing into the terminal makes it work and thaws the agent at once.
+  cycles every 0.5 s; typing into the terminal makes it work and thaws the agent at once. The
+  first 2 s after a freeze are ignored (the last frame drains and used to wake it at once).
+- Disk can delete ticked blocks (Recycle Bin or for good; "don't ask again" lives in Settings).
+  Every path is resolved to its long name and checked against the blocklist again right before
+  deleting: 8.3 names like `TOWFIE~1` once slipped past the AppData rule.
+- Game mode flips play a short card in the window (`ui/boost.rs`); `RUSTLE_BOOST=enter|leave`
+  plays it at start.
 - No network code. No telemetry.
 - Named Lullaram before 0.1.0; `config::data_dir` moves `%APPDATA%\Lullaram` to `Rustle` once.
 - Brand "Patina" (Figma page "Rustle v2"): graphite surfaces, copper = working/primary, verdigris =
