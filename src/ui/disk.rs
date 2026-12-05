@@ -520,7 +520,13 @@ fn map(ui: &mut Ui, st: &mut DiskState, root: &Arc<Dir>) -> Option<(Block, usize
         {
             let picked = st.picked.contains_key(path);
             let refusal = crate::engine::clean::disk_refusal(std::path::Path::new(path), &places);
-            let show_box = picked || mine || !st.picked.is_empty();
+            // by the pointer, not the block's hover: over the box itself the block is not hovered
+            let pointed = mine || ui.rect_contains_pointer(r);
+            // once something is ticked, the others offer a box too, but only where it fits
+            // beside the name and only when they could be ticked at all
+            let show_box = picked
+                || pointed
+                || (!st.picked.is_empty() && refusal.is_none() && r.width() >= 110.0);
             if show_box {
                 let bx =
                     Rect::from_min_size(pos2(r.right() - 24.0, r.top() + 6.0), vec2(18.0, 18.0));
@@ -621,7 +627,8 @@ fn block_label(ui: &Ui, r: Rect, b: &Block, size: f32, alpha: f32) {
     }
     let p = ui.painter();
     if r.height() >= 44.0 {
-        let g = elide(ui, &b.label, FontId::new(size, semibold()), w, text);
+        // the name leaves the top-right corner to the tick box
+        let g = elide(ui, &b.label, FontId::new(size, semibold()), w - 22.0, text);
         p.galley(r.min + vec2(8.0, 7.0), g, text);
         let s = elide(
             ui,
