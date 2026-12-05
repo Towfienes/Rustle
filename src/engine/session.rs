@@ -84,6 +84,17 @@ struct Console {
     pid: u32,
     created: u64,
     cycles: u64,
+    /// Until then the console is still flushing the agent's last output: not input.
+    settles: std::time::Instant,
+}
+
+/// The terminal stays busy for a moment after its agent freezes (the last frame drains);
+/// that work must not count as someone typing, or the agent wakes the second it sleeps.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Did the terminal get input since the last poll?
+fn typed(delta: u64, settling: bool) -> bool {
+    !settling && delta > WAKE_CYCLES
 }
 
 /// Console work that means someone typed, clicked into or resized the terminal. An idle
@@ -799,6 +810,7 @@ impl Session {
                 pid: console,
                 created: con_created,
                 cycles,
+                settles: std::time::Instant::now() + SETTLE,
             },
         );
         true
@@ -815,7 +827,8 @@ impl Session {
         for (k, c) in &mut self.consoles {
             match process::cpu_cycles(c.pid) {
                 Some((cy, created)) if created == c.created => {
-                    if cy.saturating_sub(c.cycles) > WAKE_CYCLES {
+                    let settling = std::time::Instant::now() < c.settles;
+                    if typed(cy.saturating_sub(c.cycles), settling) {
                         woke.push(*k);
                     } else {
                         c.cycles = cy;
@@ -1074,4 +1087,17 @@ pub fn max_boost(cfg: &Config) -> String {
     memory::purge_standby();
     let after = memory::info().free_gb;
     format!("MAX: closed {n} processes, free RAM {before:.1} -> {after:.1} GB")
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_frame_after_freezing_is_not_typing() {
+        // measured: a console drains ~0.7-1.5 M cycles in the half second after its agent stops
+        assert!(!typed(1_400_000, true));
+        assert!(typed(1_400_000, false));
+        assert!(!typed(0, false), "an idle console measured 0 over 30 s");
+    }
 }
