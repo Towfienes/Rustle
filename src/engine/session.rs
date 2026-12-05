@@ -1458,31 +1458,6 @@ fn close_language_servers(unit: &Unit, names: &HashMap<u32, &str>) -> f64 {
     freed
 }
 
-/// MAX boost: close the heavy hitters outright, then trim and purge.
-pub fn max_boost(cfg: &Config) -> String {
-    memory::enable_boost_privileges();
-    let before = memory::info().free_gb;
-    let me = std::process::id();
-    let mut n = 0;
-    for p in process::snapshot() {
-        if p.pid != me
-            && any_matches(&cfg.max_close, &p.name)
-            && !any_matches(&cfg.never_touch, &p.name)
-            && process::kill(p.pid)
-        {
-            n += 1;
-        }
-    }
-    for p in process::snapshot() {
-        if p.pid > 4 && p.pid != me && !any_matches(&cfg.games, &p.name) {
-            process::trim(p.pid);
-        }
-    }
-    memory::purge_standby();
-    let after = memory::info().free_gb;
-    format!("MAX: closed {n} processes, free RAM {before:.1} -> {after:.1} GB")
-}
-
 #[cfg(test)]
 mod settle_tests {
     use super::*;

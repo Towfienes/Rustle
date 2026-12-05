@@ -182,7 +182,7 @@ Everything Rustle writes lives in `%APPDATA%\Rustle\`:
 
 ## FAQ
 
-**Does it close my agents?** No. Only the MAX boost does, and it asks first.
+**Does it close my agents?** No. Resting agents are frozen or trimmed, never closed. In game mode only updaters and helpers on your "closed in game mode" list are closed, and they reopen after.
 
 **Will switching back to a trimmed app be slow?** About a second while Windows pages it back in.
 On the Light level nothing is trimmed until memory actually runs short.

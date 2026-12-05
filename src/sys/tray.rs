@@ -9,14 +9,12 @@ const ICON_ID: u32 = 1;
 
 const CMD_OPEN: usize = 1;
 const CMD_RESTORE: usize = 2;
-const CMD_MAX: usize = 3;
 const CMD_GAME: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayEvent {
     Open,
     Restore,
-    Max,
     ToggleGame,
     BalloonClicked,
 }
@@ -77,13 +75,6 @@ unsafe fn show_menu(hwnd: HWND) {
             CMD_RESTORE,
             wide("Quit Rustle (put everything back)").as_ptr(),
         );
-        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            CMD_MAX,
-            wide("MAX boost (closes agents)...").as_ptr(),
-        );
         let mut pt = POINT::default();
         GetCursorPos(&mut pt);
         // Required so the menu closes when the user clicks elsewhere.
@@ -101,7 +92,6 @@ unsafe fn show_menu(hwnd: HWND) {
         match cmd as usize {
             CMD_OPEN => push(TrayEvent::Open),
             CMD_RESTORE => push(TrayEvent::Restore),
-            CMD_MAX => push(TrayEvent::Max),
             CMD_GAME => push(TrayEvent::ToggleGame),
             _ => {}
         }

@@ -88,7 +88,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     let running = app.running_names.clone();
     let mut changed = false;
-    let sections: [(&str, &str, usize); 4] = [
+    let sections: [(&str, &str, usize); 3] = [
         ("Games", "High priority, never trimmed, never closed.", 0),
         (
             "Never touch",
@@ -100,11 +100,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             "Closed at start. The ones with a window reopen when you restore.",
             2,
         ),
-        (
-            "MAX boost closes",
-            "Only closed when you pick MAX boost from the ··· menu.",
-            3,
-        ),
     ];
     for (head, body, idx) in sections {
         card(ui, |ui| {
@@ -114,8 +109,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let list = match idx {
                 0 => &mut app.cfg.games,
                 1 => &mut app.cfg.never_touch,
-                2 => &mut app.cfg.close_apps,
-                _ => &mut app.cfg.max_close,
+                _ => &mut app.cfg.close_apps,
             };
             changed |= name_list(
                 ui,
@@ -184,7 +178,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.cfg.games = d.games;
             app.cfg.never_touch = d.never_touch;
             app.cfg.close_apps = d.close_apps;
-            app.cfg.max_close = d.max_close;
             app.cfg.workers = d.workers;
             changed = true;
         }
