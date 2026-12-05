@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Installing and removing Rustle, the parts that are only decisions: where it lives, what
 //! Windows' "Installed apps" list is told about it, the goodbye line, and the command that
@@ -13,7 +13,7 @@ pub const OLD_EXE_NAME: &str = "Rustle.old.exe";
 /// Key under HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall.
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustle";
 pub const UNINSTALL_ARG: &str = "--uninstall";
-/// The original project. GPL section 7(b) terms (NOTICE) require keeping this credit.
+/// The original project, shown in Settings > About and the Installed apps entry.
 pub const REPO_URL: &str = "https://github.com/Towfienes/Rustle";
 pub const LICENSE_URL: &str = "https://github.com/Towfienes/Rustle/blob/main/LICENSE";
 

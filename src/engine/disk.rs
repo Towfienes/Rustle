@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! What fills a drive, as a tree small enough to keep in memory while the window is open.
 //! Pure: the walk itself lives in `sys::scan`; this folds, ranks and lays out.

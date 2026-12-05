@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Notification-area icon for the watcher: a hidden window, a right-click menu
 //! and balloon notifications. Plain Win32, so the watcher costs a few MB.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Debloat: a preset to start from, switches to adjust, junk Store apps to remove, one Apply.
 //! Nothing changes until Apply; a restore point comes first and every switch can be undone.
