@@ -170,9 +170,47 @@ pub fn console_of(
     None
 }
 
+/// `roots` and every process started under them, children before parents: ending them in this
+/// order leaves no orphan (an agent's MCP servers go with it). Each pid appears once.
+pub fn tree_children_first(roots: &[u32], procs: &[ProcInfo]) -> Vec<u32> {
+    let mut seen: std::collections::HashSet<u32> = roots.iter().copied().collect();
+    let mut order: Vec<u32> = roots.to_vec();
+    let mut i = 0;
+    while i < order.len() {
+        let parent = order[i];
+        for p in procs {
+            if p.ppid == parent && p.pid != parent && seen.insert(p.pid) {
+                order.push(p.pid);
+            }
+        }
+        i += 1;
+    }
+    order.reverse();
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tree_ends_children_first() {
+        let procs = vec![
+            p(1, 0, "explorer"),
+            p(10, 1, "claude"),
+            p(11, 10, "node"),
+            p(12, 11, "python"),
+            p(20, 1, "chrome"),
+            p(30, 30, "loop"), // its own parent
+        ];
+        let order = tree_children_first(&[10], &procs);
+        assert_eq!(
+            order,
+            vec![12, 11, 10],
+            "deepest first, root last, siblings untouched"
+        );
+        assert_eq!(tree_children_first(&[30], &procs), vec![30]);
+    }
 
     fn p(pid: u32, ppid: u32, name: &str) -> ProcInfo {
         ProcInfo {

@@ -613,15 +613,14 @@ fn process_row(
     if resp.clicked() {
         app.expanded = if open { None } else { Some(row.name.clone()) };
     }
-    let protected =
-        row.kind == Kind::Windows || crate::config::any_matches(&app.cfg.never_touch, &row.name);
+    let protected = !super::monitor::can_end(row.kind, &row.name, &app.cfg);
     resp.context_menu(|ui| {
         ui.set_min_width(180.0);
         if ui
             .add_enabled(!protected, egui::Button::new("End task..."))
             .clicked()
         {
-            app.confirm_end = Some(row.clone());
+            ask_end(app, super::monitor::EndTarget::of_row(row));
             ui.close();
         }
         if ui.button("Never rest this app").clicked() {
@@ -688,33 +687,57 @@ fn process_row(
     }
 }
 
+/// Ask before ending: count once what would close, then show the confirmation.
+pub fn ask_end(app: &mut App, target: super::monitor::EndTarget) {
+    let n = super::monitor::end_plan(&target, &app.cfg).len();
+    if n == 0 {
+        app.toast(format!("{} already closed", target.display));
+        return;
+    }
+    app.confirm_end = Some((target, n));
+}
+
 pub fn end_task_modal(app: &mut App, ctx: &egui::Context) {
-    let Some(row) = app.confirm_end.clone() else {
+    let Some((target, n)) = app.confirm_end.clone() else {
         return;
     };
     let mut close = false;
     egui::Modal::new(egui::Id::unique("end-task")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.label(
-            RichText::new(format!("End {}?", row.display))
+            RichText::new(format!("End {}?", target.display))
                 .size(18.0)
                 .family(semibold()),
         );
         ui.add_space(4.0);
+        let what = if target.tree && n > 1 {
+            format!(
+                "This closes it and the {} process{} it started, right away.",
+                n - 1,
+                if n == 2 { "" } else { "es" }
+            )
+        } else {
+            format!(
+                "This closes {n} process{} right away.",
+                if n == 1 { "" } else { "es" }
+            )
+        };
         ui.label(dim(format!(
-            "This closes {} process{} right away. Anything unsaved in it is lost. \
-             Resting it instead keeps your work.",
-            row.procs.len(),
-            if row.procs.len() == 1 { "" } else { "es" }
+            "{what} Anything unsaved in it is lost. Resting it instead keeps your work."
         )));
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             if button(ui, "End task", Tone::Danger, true).clicked() {
-                let msg = match super::monitor::end_task(&row, &app.cfg) {
-                    Ok(n) => format!("Ended {} ({n} processes)", row.display),
-                    Err(e) => e,
-                };
-                app.toast(msg);
+                let done = super::monitor::end(&target, &app.cfg);
+                app.toast(if done == 0 {
+                    format!("Could not end {}: Windows refused", target.display)
+                } else {
+                    format!(
+                        "Ended {} ({done} process{})",
+                        target.display,
+                        if done == 1 { "" } else { "es" }
+                    )
+                });
                 close = true;
             }
             if button(ui, "Keep it", Tone::Quiet, true).clicked() {

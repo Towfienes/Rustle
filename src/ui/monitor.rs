@@ -375,18 +375,57 @@ pub fn start(tx: Sender<super::Msg>, ctx: eframe::egui::Context) {
     });
 }
 
-/// End a process tree the user picked. Windows and protected processes are refused.
-pub fn end_task(row: &AppRow, cfg: &Config) -> Result<usize, String> {
-    if row.kind == Kind::Windows || any_matches(&cfg.never_touch, &row.name) {
-        return Err(format!("{} is protected.", row.display));
+/// What an End button closes, once the user confirms.
+#[derive(Clone, Debug)]
+pub struct EndTarget {
+    pub display: String,
+    pub pids: Vec<u32>,
+    /// Also end every process started under `pids` (an agent's MCP and dev servers).
+    pub tree: bool,
+}
+
+impl EndTarget {
+    pub fn of_row(row: &AppRow) -> Self {
+        EndTarget {
+            display: row.display.clone(),
+            pids: row.procs.iter().map(|p| p.pid).collect(),
+            tree: false,
+        }
     }
+}
+
+/// Windows itself, the never-touch list and Rustle can't be ended from Rustle.
+pub fn can_end(kind: Kind, name: &str, cfg: &Config) -> bool {
+    kind != Kind::Windows && name != "rustle" && !any_matches(&cfg.never_touch, name)
+}
+
+/// The pids `t` would end right now, children first. Never Rustle, never a system pid, never
+/// a never-touch process that happens to sit under a tree.
+pub fn end_plan(t: &EndTarget, cfg: &Config) -> Vec<u32> {
     let me = std::process::id();
-    let n = row
-        .procs
-        .iter()
-        .filter(|p| p.pid != me && process::kill(p.pid))
-        .count();
-    Ok(n)
+    let procs = process::snapshot();
+    let pids = if t.tree {
+        crate::engine::units::tree_children_first(&t.pids, &procs)
+    } else {
+        t.pids.clone()
+    };
+    pids.into_iter()
+        .filter(|&pid| pid > 4 && pid != me)
+        .filter(|pid| {
+            procs
+                .iter()
+                .find(|p| p.pid == *pid)
+                .is_some_and(|p| p.name != "rustle" && !any_matches(&cfg.never_touch, &p.name))
+        })
+        .collect()
+}
+
+/// End what the user confirmed. Returns how many processes closed.
+pub fn end(t: &EndTarget, cfg: &Config) -> usize {
+    end_plan(t, cfg)
+        .into_iter()
+        .filter(|&pid| process::kill(pid))
+        .count()
 }
 
 #[cfg(test)]
@@ -398,6 +437,16 @@ mod tests {
         assert_eq!(display_name("chrome"), "Google Chrome");
         assert_eq!(display_name("figma"), "Figma");
         assert_eq!(group_name("steamwebhelper"), "steam");
+    }
+
+    #[test]
+    fn windows_protected_and_rustle_cannot_be_ended() {
+        let cfg = Config::default();
+        assert!(!can_end(Kind::Windows, "memcompression", &cfg));
+        assert!(!can_end(Kind::App, "rustle", &cfg));
+        assert!(!can_end(Kind::App, "audiodg", &cfg), "never-touch list");
+        assert!(can_end(Kind::Agent, "claude", &cfg));
+        assert!(can_end(Kind::App, "chrome", &cfg));
     }
 
     #[test]
