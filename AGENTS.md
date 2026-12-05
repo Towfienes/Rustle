@@ -81,6 +81,11 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 - New-install defaults are generic (updaters, helpers, background downloaders); saved configs keep
   their lists. No MAX boost. The window reloads config.toml when its mtime changes, so an edit
   made elsewhere is not overwritten by the next Settings change.
+- Optimize RAM trims only processes that are idle: two CPU readings 1 s apart, over
+  `ram::BUSY_MS_PER_SEC` (10 ms/s) is working and left alone. Two minutes later `check_regrow`
+  measures what came back; a name that took back over half is skipped for 30 min (`ram::Regrow`).
+  Measured on this PC: trimming everything freed 1.1 GB and 0.9 GB came back within 3 min, from
+  running apps. Same idea as Process Lasso's SmartTrim. The window shows the share that came back.
 - Optimize RAM never trims VMs or Android emulators (`engine::ram::is_vm_host`: qemu-system-*, vmmem,
   VirtualBox, VMware, BlueStacks, LDPlayer, Nox, MEmu): trimming a guest OS makes it page for minutes.
 - License: MIT (the user chose it over GPL: anyone may take and share the code). Every .rs file starts

@@ -42,6 +42,15 @@ struct CpuMark {
     created: u64,
 }
 
+/// One process Optimize RAM trimmed: its working set before and right after.
+struct Trimmed {
+    pid: u32,
+    created: u64,
+    name: String,
+    before: u64,
+    after: u64,
+}
+
 /// A game mode run in progress.
 struct GameRun {
     name: String,
@@ -91,6 +100,10 @@ pub struct Session {
     consoles: HashMap<UnitKey, Console>,
     last_optimize: Option<Instant>,
     optimized: Option<Optimized>,
+    /// Which apps took their memory back after earlier Optimize RAM passes.
+    regrow: super::ram::Regrow,
+    /// What the last Optimize RAM trimmed, looked at again two minutes later.
+    regrow_check: Option<(Instant, Vec<Trimmed>)>,
     /// What the last Rest / Trim / Wake clicks did, for the window to answer each click.
     actions: VecDeque<super::ram::ActionResult>,
 }
@@ -175,6 +188,8 @@ impl Session {
             consoles: HashMap::new(),
             last_optimize: None,
             optimized: None,
+            regrow: super::ram::Regrow::default(),
+            regrow_check: None,
             actions: VecDeque::new(),
             cfg,
         };
@@ -406,33 +421,77 @@ impl Session {
         report.finish(self.freed_at_start_gb, items);
     }
 
-    /// Clean RAM: trim every process except games, the keep-in-RAM list (voice, music,
-    /// capture), the app in front, protected ones and Rustle. Apps in use pull back what they
-    /// touch; the rest stays out of RAM. Trimmed pages are then written out so they count as
-    /// free at once. Measured as the change in free RAM, never summed per process.
+    /// Clean RAM: trim the processes that are not working right now, except games, the
+    /// keep-in-RAM list (voice, music, capture), the app in front, VMs, protected ones and
+    /// Rustle. A process that used CPU in the second before is skipped: trimming it only makes
+    /// it read its memory straight back. So is one that took most of its memory back after
+    /// the last pass (`ram::Regrow`). Trimmed pages are then written out so they count as free
+    /// at once. Measured as the change in free RAM, never summed per process; two minutes
+    /// later Rustle looks at how much came back (`check_regrow`).
     fn optimize_ram(&mut self) {
+        use super::ram::{BUSY_MS_PER_SEC, TRIM_MIN};
+        // a check still waiting from the last pass is settled now, with what it has
+        self.check_regrow(true);
         let before = memory::info().free_gb;
         let front = process::foreground_pid();
         let procs = process::snapshot();
         let front_name =
             front.and_then(|f| procs.iter().find(|p| p.pid == f).map(|p| p.name.clone()));
-        let mut n = 0;
-        for p in &procs {
-            if p.pid <= 4
-                || p.pid == self.self_pid
-                || front_name.as_deref() == Some(p.name.as_str())
-                || self.boosted_games.contains(&p.pid)
-                || any_matches(&self.cfg.games, &p.name)
-                || any_matches(&self.cfg.keep_in_ram, &p.name)
-                || super::ram::is_vm_host(&p.name)
-                || self.protected(&p.name)
-            {
+        let candidates: Vec<&process::ProcInfo> = procs
+            .iter()
+            .filter(|p| {
+                !(p.pid <= 4
+                    || p.pid == self.self_pid
+                    || front_name.as_deref() == Some(p.name.as_str())
+                    || self.boosted_games.contains(&p.pid)
+                    || any_matches(&self.cfg.games, &p.name)
+                    || any_matches(&self.cfg.keep_in_ram, &p.name)
+                    || super::ram::is_vm_host(&p.name)
+                    || self.protected(&p.name))
+            })
+            .collect();
+        // two CPU readings a second apart tell which processes are working
+        let first: HashMap<u32, (u64, u64)> = candidates
+            .iter()
+            .filter_map(|p| process::cpu_cycles(p.pid).map(|c| (p.pid, c)))
+            .collect();
+        let t0 = Instant::now();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let secs = t0.elapsed().as_secs_f64();
+        let now = unix_now();
+        let (mut n, mut busy, mut learned) = (0, 0, 0);
+        let mut trimmed = Vec::new();
+        for p in candidates {
+            let Some(&(c0, created)) = first.get(&p.pid) else {
+                continue;
+            };
+            let Some((c1, _)) = process::cpu_cycles(p.pid).filter(|&(_, c)| c == created) else {
+                continue;
+            };
+            if cycles_to_ms(c1.saturating_sub(c0), self.mhz) / secs > BUSY_MS_PER_SEC {
+                busy += 1;
+                continue;
+            }
+            if self.regrow.skip(&p.name, now) {
+                learned += 1;
+                continue;
+            }
+            let ws = process::working_set(p.pid);
+            if ws < TRIM_MIN {
                 continue;
             }
             if process::trim(p.pid) {
                 n += 1;
+                trimmed.push(Trimmed {
+                    pid: p.pid,
+                    created,
+                    name: p.name.clone(),
+                    before: ws,
+                    after: process::working_set(p.pid),
+                });
             }
         }
+        self.regrow_check = Some((Instant::now(), trimmed));
         memory::flush_modified();
         // the file cache already counts as free: drop it only when RAM is truly short
         if memory::info().free_gb < super::ram::PURGE_BELOW_GB {
@@ -452,10 +511,73 @@ impl Session {
             before_gb: before,
             after_gb: after,
             processes: n,
+            busy,
+            learned,
+            came_back_pct: None,
         });
         self.note(format!(
-            "Optimized RAM: {n} processes trimmed, free {before:.1} -> {after:.1} GB"
+            "Optimized RAM: {n} idle processes trimmed ({busy} working and {learned} that \
+             took it back last time left alone), free {before:.1} -> {after:.1} GB"
         ));
+    }
+
+    /// Two minutes after Optimize RAM: how much of the trimmed memory each app took back.
+    /// Apps that took back most of it are in use and are left out of the next passes.
+    /// `now` settles a check early, when another pass starts before the two minutes.
+    fn check_regrow(&mut self, now: bool) {
+        let due = self
+            .regrow_check
+            .as_ref()
+            .is_some_and(|(at, _)| now || at.elapsed().as_secs() >= super::ram::REGROW_CHECK_SECS);
+        if !due {
+            return;
+        }
+        let Some((at, trimmed)) = self.regrow_check.take() else {
+            return;
+        };
+        // too soon to say anything
+        if at.elapsed().as_secs() < 20 {
+            return;
+        }
+        let mut by_name: HashMap<String, (u64, u64, u64)> = HashMap::new();
+        for t in trimmed {
+            // a pid that closed, or was reused by another process, says nothing
+            if process::cpu_cycles(t.pid).is_none_or(|(_, c)| c != t.created) {
+                continue;
+            }
+            let e = by_name.entry(t.name).or_default();
+            e.0 += t.before;
+            e.1 += t.after;
+            e.2 += process::working_set(t.pid);
+        }
+        let stamp = unix_now();
+        let mut in_use = Vec::new();
+        for (name, &(before, after, ws)) in &by_name {
+            if self
+                .regrow
+                .learn(name, before, after, ws, stamp)
+                .is_some_and(|s| s > super::ram::REGROW_SKIP)
+            {
+                in_use.push(name.clone());
+            }
+        }
+        let rows: Vec<(u64, u64, u64)> = by_name.into_values().collect();
+        let Some(pct) = super::ram::came_back_pct(&rows) else {
+            return;
+        };
+        if let Some(o) = &mut self.optimized {
+            o.came_back_pct = Some(pct);
+        }
+        in_use.sort();
+        in_use.truncate(5);
+        self.note(if in_use.is_empty() {
+            format!("After Optimize RAM, apps took back {pct}% of what they handed back")
+        } else {
+            format!(
+                "After Optimize RAM, apps took back {pct}%. In use, so left alone next time: {}",
+                in_use.join(", ")
+            )
+        });
     }
 
     /// In game, when free RAM falls under the floor again: optimize, at most every 2 minutes.
@@ -766,6 +888,7 @@ impl Session {
     /// One watcher tick. Returns a notice when game mode turned on or off.
     pub fn tick(&mut self) -> Option<Notice> {
         let notice = self.tick_inner();
+        self.check_regrow(false);
         self.optimize_under_pressure();
         if notice.is_some() {
             return notice;

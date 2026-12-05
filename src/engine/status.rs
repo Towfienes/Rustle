@@ -98,6 +98,15 @@ pub struct Optimized {
     pub before_gb: f64,
     pub after_gb: f64,
     pub processes: usize,
+    /// left alone because they were working in the second before
+    #[serde(default)]
+    pub busy: usize,
+    /// left alone because they took their memory back after the last Optimize RAM
+    #[serde(default)]
+    pub learned: usize,
+    /// filled in two minutes later: share of the trimmed memory the apps took back
+    #[serde(default)]
+    pub came_back_pct: Option<u8>,
 }
 
 impl Status {
