@@ -61,6 +61,9 @@ pub struct App {
     boost_seen: u64,
     boost_read_at: f64,
     status_at: Instant,
+    /// config.toml's time when this window last read or wrote it: an edit made elsewhere is
+    /// picked up instead of being overwritten by the next settings change.
+    cfg_mtime: Option<std::time::SystemTime>,
     /// What the user just asked for, shown at once until the watcher's status agrees (or 4 s).
     pending_mode: Option<(Mode, Instant)>,
     pending_phase: Vec<(String, crate::engine::brain::Phase, Instant)>,
@@ -133,6 +136,12 @@ pub fn run() {
     );
 }
 
+fn cfg_mtime() -> Option<std::time::SystemTime> {
+    std::fs::metadata(crate::config::config_path())
+        .and_then(|m| m.modified())
+        .ok()
+}
+
 /// The watcher should always be running, and be this version: after an update the old
 /// watcher is still going, so it is stopped (which puts everything back) and started again.
 fn ensure_watcher(cfg: &Config) {
@@ -186,6 +195,7 @@ impl App {
             boost_seen: crate::engine::status::BoostReport::load().map_or(0, |r| r.id),
             boost_read_at: f64::MIN,
             status_at: Instant::now(),
+            cfg_mtime: cfg_mtime(),
             pending_mode: None,
             pending_phase: Vec::new(),
             awaiting: Vec::new(),
@@ -323,6 +333,7 @@ impl App {
         if let Err(e) = self.cfg.save() {
             self.toast(format!("Could not save settings: {e}"));
         } else {
+            self.cfg_mtime = cfg_mtime();
             command::send(&Command::Reload);
         }
     }
@@ -365,6 +376,11 @@ impl App {
             self.status = Status::load();
             self.overlay_pending();
             self.answer_clicks();
+            let now = cfg_mtime();
+            if now.is_some() && now != self.cfg_mtime {
+                self.cfg = Config::load();
+                self.cfg_mtime = now;
+            }
         }
         ctx.request_repaint_after(every);
     }
