@@ -91,15 +91,26 @@ struct Console {
     cycles: u64,
     /// Until then the console is still flushing the agent's last output: not input.
     settles: std::time::Instant,
+    /// One bit per recent poll (newest lowest) that saw console work over WAKE_CYCLES.
+    recent: u8,
 }
 
 /// The terminal stays busy for a moment after its agent freezes (the last frame drains);
 /// that work must not count as someone typing, or the agent wakes the second it sleeps.
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Did the terminal get input since the last poll?
-fn typed(delta: u64, settling: bool) -> bool {
-    !settling && delta > WAKE_CYCLES
+/// One poll's console work this big is input for sure (a paste, a resize redraw).
+const SURE_CYCLES: u64 = 1_000_000;
+
+/// Polls (0.5 s each) looked back over when deciding someone is typing: 3 s.
+const TYPING_WINDOW: u8 = 0b11_1111;
+
+/// Did someone type into the terminal? Measured on Orca: an idle terminal shows a single
+/// small blip (0.3-0.7 M cycles) about every 50 s, never two in a row; typing shows work in
+/// poll after poll. So: one big burst, or work in two polls within 3 s. `recent` already
+/// holds this poll (lowest bit).
+fn typed(delta: u64, settling: bool, recent: u8) -> bool {
+    !settling && (delta > SURE_CYCLES || (recent & TYPING_WINDOW).count_ones() >= 2)
 }
 
 /// Console work that means someone typed, clicked into or resized the terminal. An idle
@@ -1042,6 +1053,7 @@ impl Session {
                 created: con_created,
                 cycles,
                 settles: std::time::Instant::now() + SETTLE,
+                recent: 0,
             },
         );
         true
@@ -1059,7 +1071,9 @@ impl Session {
             match process::cpu_cycles(c.pid) {
                 Some((cy, created)) if created == c.created => {
                     let settling = std::time::Instant::now() < c.settles;
-                    if typed(cy.saturating_sub(c.cycles), settling) {
+                    let delta = cy.saturating_sub(c.cycles);
+                    c.recent = (c.recent << 1) | (delta > WAKE_CYCLES) as u8;
+                    if typed(delta, settling, c.recent) {
                         woke.push(*k);
                     } else {
                         c.cycles = cy;
@@ -1356,8 +1370,39 @@ mod settle_tests {
     #[test]
     fn the_last_frame_after_freezing_is_not_typing() {
         // measured: a console drains ~0.7-1.5 M cycles in the half second after its agent stops
-        assert!(!typed(1_400_000, true));
-        assert!(typed(1_400_000, false));
-        assert!(!typed(0, false), "an idle console measured 0 over 30 s");
+        assert!(!typed(1_400_000, true, 1));
+        assert!(typed(1_400_000, false, 1));
+        assert!(!typed(0, false, 0), "an idle console measured 0 over 30 s");
+    }
+
+    /// Replays the poll pattern measured on Orca (one char per 0.5 s poll: ' ' quiet,
+    /// '.' 0.3-1 M cycles, '+' 1-5 M) and says whether the agent would wake.
+    fn wakes(pattern: &str) -> bool {
+        let mut recent = 0u8;
+        pattern.chars().any(|ch| {
+            let delta = match ch {
+                '.' => 600_000,
+                '+' => 2_000_000,
+                _ => 0,
+            };
+            recent = (recent << 1) | (delta > WAKE_CYCLES) as u8;
+            typed(delta, false, recent)
+        })
+    }
+
+    #[test]
+    fn an_idle_terminals_lone_blips_never_wake_it() {
+        // 18296 over 90 s, and blips far denser than measured (4 s apart) still are not typing
+        assert!(!wakes(
+            "                   .                                       .          "
+        ));
+        assert!(!wakes("  .       .       .       .  "));
+    }
+
+    #[test]
+    fn typing_wakes_it() {
+        assert!(wakes(" . . "), "two keys within 3 s");
+        assert!(wakes("   +   "), "a burst: paste or resize");
+        assert!(wakes(".++++++.+++"), "a terminal in use");
     }
 }
