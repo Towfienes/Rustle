@@ -638,6 +638,88 @@ pub fn glide(ctx: &egui::Context, id: egui::Id, base: f32, offset: f32, secs: f3
     base + ctx.animate_value_with_time(id, offset, secs)
 }
 
+/// Seconds a "hold to delete forever" button must be pressed.
+pub const HOLD_SECS: f64 = 1.5;
+
+/// A danger button that fires once after HOLD_SECS of pressing, filling as it goes, so a
+/// permanent delete never happens on a stray click. `held` keeps when the press began.
+pub fn hold_button(ui: &mut Ui, label: &str, held: &mut Option<f64>, enabled: bool) -> bool {
+    let font = FontId::new(14.0, semibold());
+    let g = ui.painter().layout_no_wrap(label.to_owned(), font, DANGER);
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(g.size().x + 32.0, 36.0), Sense::click_and_drag());
+    let now = ui.input(|i| i.time);
+    if enabled && resp.is_pointer_button_down_on() {
+        held.get_or_insert(now);
+    } else {
+        *held = None;
+    }
+    let t = held.map_or(0.0, |s| ((now - s) / HOLD_SECS).clamp(0.0, 1.0)) as f32;
+    let p = ui.painter();
+    let border = if enabled {
+        DANGER.gamma_multiply(0.7)
+    } else {
+        BORDER
+    };
+    p.rect(
+        rect,
+        8.0,
+        SURFACE,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    if t > 0.0 {
+        let fill = Rect::from_min_size(rect.min, vec2(rect.width() * t, rect.height()));
+        p.rect(
+            fill,
+            8.0,
+            DANGER.gamma_multiply(0.28),
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+        ui.ctx().request_repaint();
+    }
+    let c = if enabled { DANGER } else { FAINT };
+    p.galley(rect.center() - g.size() / 2.0, g, c);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Press and hold for 1.5 s. This cannot be undone.");
+    }
+    if t >= 1.0 {
+        *held = None;
+        return true;
+    }
+    false
+}
+
+/// Like `elide`, but gives up when fewer than 4 characters would show: a block reading "1..."
+/// says nothing, an empty one at least stays clean.
+pub fn fit(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    width: f32,
+    color: Color32,
+) -> Option<std::sync::Arc<egui::Galley>> {
+    let full = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), color);
+    if full.size().x <= width {
+        return Some(full);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = chars.len();
+    while n > 4 {
+        n -= 1;
+        let s: String = chars[..n].iter().collect::<String>() + "…";
+        let g = ui.painter().layout_no_wrap(s, font.clone(), color);
+        if g.size().x <= width {
+            return Some(g);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

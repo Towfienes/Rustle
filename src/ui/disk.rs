@@ -1,10 +1,12 @@
-//! Disk: what fills a drive, as blocks. Each folder is one solid block until you point at it,
-//! then it opens into its own blocks. Click to step inside; free space wraps the used blocks.
+//! Disk: what fills a drive, as blocks. Each folder is one solid block; click to step inside,
+//! ‹ › (or the mouse's back/forward buttons, Backspace, a click on empty space) to come back.
+//! Free space wraps the used blocks as an L. The last scan is saved, so the map is there at
+//! once next time and refreshes in the background.
 
 use super::theme::*;
 use super::{App, page_title};
 use crate::config::DiskDelete;
-use crate::engine::disk::{self, Block, BlockKind, Dir, fmt_bytes, group_digits};
+use crate::engine::disk::{self, Block, BlockKind, Dir, Snapshot, fmt_bytes, group_digits};
 use crate::engine::treemap;
 use crate::sys::clean::{How, Outcome};
 use crate::sys::scan::{self, Progress};
@@ -12,7 +14,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, pos2, vec2,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -33,35 +35,91 @@ const HUES: [Color32; 8] = [
 ];
 
 /// Seconds for stepping into a block.
-const ZOOM_SECS: f64 = 0.3;
+const ZOOM_SECS: f64 = 0.25;
+/// Seconds the map takes to settle after going back, up, or a fresh scan.
+const FADE_SECS: f64 = 0.2;
+/// A saved scan older than this refreshes by itself in the background.
+const STALE_SECS: u64 = 24 * 3600;
+/// Places remembered for ‹.
+const HISTORY: usize = 50;
+
+/// What a delete confirmation is about.
+struct Confirm {
+    items: Vec<(String, u64)>,
+    /// "Delete permanently" was chosen already: only the hold button and Cancel.
+    forever_only: bool,
+}
+
+/// A finished scan from the worker thread.
+struct Scanned {
+    root: Dir,
+    at: u64,
+    took: f32,
+}
 
 #[derive(Default)]
 pub struct DiskState {
     drive: String,
     root: Option<Arc<Dir>>,
-    /// (free, total) bytes of the scanned drive.
+    /// Unix seconds when `root` was read.
+    scanned_at: u64,
+    /// (free, total) bytes of the drive.
     space: (u64, u64),
     progress: Option<Arc<Progress>>,
-    rx: Option<Receiver<Dir>>,
+    rx: Option<Receiver<Scanned>>,
     started: Option<Instant>,
     took: f32,
     path: Vec<usize>,
+    back: Vec<Vec<String>>,
+    forward: Vec<Vec<String>>,
     all_levels: bool,
     /// The block clicked and when, so the next level grows out of it.
     zoom: Option<(Rect, f64)>,
-    /// Ticked for deletion: full path -> bytes.
+    /// When the map last changed without a zoom (back, up, a fresh scan): it fades in.
+    fade_from: Option<f64>,
+    /// Drives whose saved scan was already looked for this session.
+    tried_cache: HashSet<String>,
+    /// Selected for deletion: full path -> bytes.
     picked: BTreeMap<String, u64>,
-    /// The "how should I delete these" dialog is open.
-    confirm: bool,
+    confirm: Option<Confirm>,
     dont_ask: bool,
+    held: Option<f64>,
+    side_held: Option<f64>,
     /// (bytes done, bytes total) while deleting.
     deleting: Option<Arc<std::sync::Mutex<(u64, u64)>>>,
-    del_rx: Option<Receiver<(Outcome, How)>>,
+    del_rx: Option<Receiver<(Outcome, How, Vec<String>)>>,
     note: Option<String>,
 }
 
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn cache_file(drive: &str) -> PathBuf {
+    let letter: String = drive
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    crate::config::data_dir().join(format!("disk-{letter}.bin"))
+}
+
+fn save_snapshot(s: &Snapshot) {
+    let path = cache_file(&s.drive);
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, disk::encode(s)).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+fn load_snapshot(drive: &str) -> Option<Snapshot> {
+    let b = std::fs::read(cache_file(drive)).ok()?;
+    disk::decode(&b).filter(|s| s.drive == drive)
+}
+
 impl DiskState {
-    /// Used share for the sidebar, once a scan is in.
+    /// Used share for the sidebar, once a map is in.
     pub fn badge(&self) -> String {
         match (&self.root, self.space) {
             (Some(_), (free, total)) if total > 0 => {
@@ -72,34 +130,70 @@ impl DiskState {
         }
     }
 
-    fn start(&mut self, ctx: &egui::Context, drive: &str) {
+    /// Show `drive`: the saved scan at once when there is one, and a scan in the background
+    /// when there is none or it is over a day old.
+    fn open(&mut self, ctx: &egui::Context, drive: &str) {
+        if self.drive != drive {
+            self.drive = drive.to_string();
+            self.root = None;
+            self.path.clear();
+            self.back.clear();
+            self.forward.clear();
+            self.picked.clear();
+        }
+        self.space = drive_space(drive);
+        if self.root.is_none()
+            && self.tried_cache.insert(drive.to_string())
+            && let Some(s) = load_snapshot(drive)
+        {
+            self.scanned_at = s.scanned_at;
+            self.took = s.took;
+            self.root = Some(Arc::new(s.root));
+        }
+        let stale = now_secs().saturating_sub(self.scanned_at) > STALE_SECS;
+        if self.progress.is_none() && (self.root.is_none() || stale) {
+            self.rescan(ctx);
+        }
+    }
+
+    /// Read the drive again on a worker thread. The current map stays up meanwhile.
+    fn rescan(&mut self, ctx: &egui::Context) {
+        if self.progress.is_some() {
+            return;
+        }
         let p = Arc::new(Progress::default());
         let (tx, rx) = channel();
-        let root = format!("{drive}\\");
+        let drive = self.drive.clone();
         let (pp, c) = (p.clone(), ctx.clone());
         std::thread::Builder::new()
             .name("disk-scan".into())
             .spawn(move || {
-                let d = scan::scan(&root, &pp);
-                let _ = tx.send(d);
+                let t = Instant::now();
+                let root = scan::scan(&format!("{drive}\\"), &pp);
+                let took = t.elapsed().as_secs_f32();
+                let snap = Snapshot {
+                    drive,
+                    scanned_at: now_secs(),
+                    took,
+                    root,
+                };
+                save_snapshot(&snap);
+                let _ = tx.send(Scanned {
+                    root: snap.root,
+                    at: snap.scanned_at,
+                    took,
+                });
                 c.request_repaint();
             })
             .ok();
-        self.drive = drive.to_string();
         self.progress = Some(p);
         self.rx = Some(rx);
         self.started = Some(Instant::now());
-        self.path.clear();
-        self.zoom = None;
-        self.space = drive_space(drive);
     }
 
-    fn delete(&mut self, ctx: &egui::Context, how: How) {
-        let list: Vec<(PathBuf, u64)> = self
-            .picked
-            .iter()
-            .map(|(p, b)| (PathBuf::from(p), *b))
-            .collect();
+    fn delete(&mut self, ctx: &egui::Context, items: Vec<(String, u64)>, how: How) {
+        let names: Vec<String> = items.iter().map(|x| x.0.clone()).collect();
+        let list: Vec<(PathBuf, u64)> = items.iter().map(|(p, b)| (PathBuf::from(p), *b)).collect();
         let total: u64 = list.iter().map(|x| x.1).sum::<u64>().max(1);
         let prog = Arc::new(std::sync::Mutex::new((0u64, total)));
         let (tx, rx) = channel();
@@ -111,19 +205,46 @@ impl DiskState {
                 }
                 c.request_repaint();
             });
-            let _ = tx.send((o, how));
+            let _ = tx.send((o, how, names));
             c.request_repaint();
         });
         self.deleting = Some(prog);
         self.del_rx = Some(rx);
-        self.confirm = false;
+        self.confirm = None;
+        self.note = None;
+    }
+
+    /// Recycle Bin goes straight ahead; "for good" asks first unless Settings says not to.
+    fn request(
+        &mut self,
+        ctx: &egui::Context,
+        items: Vec<(String, u64)>,
+        how: How,
+        mode: DiskDelete,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        match how {
+            How::RecycleBin => self.delete(ctx, items, How::RecycleBin),
+            How::Forever if mode == DiskDelete::Forever => self.delete(ctx, items, How::Forever),
+            How::Forever => {
+                self.confirm = Some(Confirm {
+                    items,
+                    forever_only: true,
+                });
+            }
+        }
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        if let Some((o, how)) = self.del_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        let now = ctx.input(|i| i.time);
+        if let Some((o, how, paths)) = self.del_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.del_rx = None;
             self.deleting = None;
-            self.picked.clear();
+            for p in &paths {
+                self.picked.remove(p);
+            }
             let verb = if how == How::RecycleBin {
                 "Moved to the Recycle Bin"
             } else {
@@ -142,18 +263,87 @@ impl DiskState {
                 ));
             }
             self.note = Some(n);
-            // the map is out of date now: read the drive again
-            let (drive, keep) = (self.drive.clone(), self.path.clone());
-            self.start(ctx, &drive);
-            self.path = keep;
+            // take what is really gone out of the map now; a quiet rescan confirms it
+            if let Some(root) = &mut self.root {
+                let here = root.names(&self.path);
+                let tree = Arc::make_mut(root);
+                for p in paths.iter().filter(|p| !std::path::Path::new(p).exists()) {
+                    let rel = p
+                        .strip_prefix(&format!("{}\\", self.drive))
+                        .unwrap_or(p.as_str());
+                    let parts: Vec<&str> = rel.split('\\').filter(|s| !s.is_empty()).collect();
+                    tree.remove(&parts);
+                }
+                self.path = tree.find(&here);
+                self.fade_from = Some(now);
+            }
+            self.space = drive_space(&self.drive);
+            self.rescan(ctx);
         }
-        if let Some(d) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.root = Some(Arc::new(d));
+        if let Some(s) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            // keep the place by name: folders reorder when sizes change
+            let here = self.root.as_ref().map(|r| r.names(&self.path));
+            let had = self.root.is_some();
+            self.path = here.map(|h| s.root.find(&h)).unwrap_or_default();
+            self.root = Some(Arc::new(s.root));
+            self.scanned_at = s.at;
+            self.took = s.took;
             self.rx = None;
             self.progress = None;
-            self.took = self.started.map_or(0.0, |s| s.elapsed().as_secs_f32());
+            self.zoom = None;
             self.space = drive_space(&self.drive);
+            if had {
+                self.fade_from = Some(now);
+            }
         }
+    }
+
+    /// Go somewhere new; the place left goes on the ‹ history.
+    fn go(&mut self, path: Vec<usize>) {
+        let Some(root) = &self.root else { return };
+        if path == self.path {
+            return;
+        }
+        self.back.push(root.names(&self.path));
+        if self.back.len() > HISTORY {
+            self.back.remove(0);
+        }
+        self.forward.clear();
+        self.path = path;
+        self.picked.clear();
+    }
+
+    fn go_back(&mut self, now: f64) {
+        let Some(root) = &self.root else { return };
+        if let Some(n) = self.back.pop() {
+            self.forward.push(root.names(&self.path));
+            self.path = root.find(&n);
+            self.zoom = None;
+            self.fade_from = Some(now);
+            self.picked.clear();
+        }
+    }
+
+    fn go_forward(&mut self, now: f64) {
+        let Some(root) = &self.root else { return };
+        if let Some(n) = self.forward.pop() {
+            self.back.push(root.names(&self.path));
+            self.path = root.find(&n);
+            self.zoom = None;
+            self.fade_from = Some(now);
+            self.picked.clear();
+        }
+    }
+
+    fn go_up(&mut self, now: f64) {
+        let Some(root) = &self.root else { return };
+        if self.path.is_empty() {
+            return;
+        }
+        let up = disk::up(root, &self.path);
+        self.go(up);
+        self.zoom = None;
+        self.fade_from = Some(now);
     }
 
     /// Used space the walk could not see (system files, no access).
@@ -168,16 +358,17 @@ impl DiskState {
     fn full_path(&self, extra: Option<&str>) -> String {
         let mut p = format!("{}\\", self.drive);
         if let Some(root) = &self.root {
-            let mut d: &Dir = root;
-            for &i in &self.path {
-                let Some(c) = d.dirs.get(i) else { break };
-                p.push_str(&c.name);
+            for n in root.names(&self.path) {
+                p.push_str(&n);
                 p.push('\\');
-                d = c;
             }
         }
-        if let Some(e) = extra {
-            p.push_str(e);
+        match extra {
+            Some(e) => p.push_str(e),
+            None if !self.path.is_empty() => {
+                p.pop();
+            }
+            None => {}
         }
         p
     }
@@ -227,11 +418,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let st = &mut app.disk;
     st.poll(&ctx);
-    if st.root.is_none() && st.progress.is_none() {
-        st.start(&ctx, &system_drive());
+    if st.drive.is_empty() || (st.root.is_none() && st.progress.is_none()) {
+        let d = if st.drive.is_empty() {
+            system_drive()
+        } else {
+            st.drive.clone()
+        };
+        st.open(&ctx, &d);
     }
 
-    // header: title, drives, rescan
+    // header: title, when it was read, rescan, drives
     let used = st.space.1.saturating_sub(st.space.0);
     let chip =
         (st.space.1 > 0).then(|| format!("{} of {} used", fmt_bytes(used), fmt_bytes(st.space.1)));
@@ -240,9 +436,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let busy = st.progress.is_some();
             if button(ui, "Scan again", Tone::Quiet, !busy).clicked() {
-                let d = st.drive.clone();
-                st.root = None;
-                st.start(&ctx, &d);
+                st.rescan(&ctx);
             }
             let drives = crate::sys::system::fixed_drives();
             if drives.len() > 1 {
@@ -252,21 +446,39 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 if let Some(i) = segmented(ui, &names, sel)
                     && !busy
                 {
-                    st.root = None;
-                    st.start(&ctx, names[i]);
+                    st.open(&ctx, names[i]);
                 }
+            }
+            ui.add_space(10.0);
+            if let Some(p) = &st.progress
+                && st.root.is_some()
+            {
+                let used = st.space.1.saturating_sub(st.space.0).max(1);
+                let frac = p.bytes.load(Ordering::Relaxed) as f64 / used as f64;
+                ui.label(dim(format!("Updating… {:.0}%", (frac * 100.0).min(99.0))).size(12.5));
+            } else if st.root.is_some() && st.scanned_at > 0 {
+                ui.label(
+                    dim(format!(
+                        "Read {}",
+                        disk::ago(now_secs().saturating_sub(st.scanned_at))
+                    ))
+                    .size(12.5),
+                );
             }
         });
     });
     ui.add_space(14.0);
 
-    if let Some(p) = st.progress.clone() {
-        scanning(ui, st, &p);
-        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+    let Some(root) = st.root.clone() else {
+        if let Some(p) = st.progress.clone() {
+            scanning(ui, st, &p);
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
         return;
+    };
+    if st.progress.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
-    let Some(root) = st.root.clone() else { return };
-    // a rescan can leave a path that no longer exists
     if root.at(&st.path).is_none() {
         st.path.clear();
     }
@@ -281,17 +493,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.allocate_ui(vec2(map_w, height), |ui| {
             card(ui, |ui| {
                 ui.set_min_height(height - 40.0);
-                hovered = map(ui, &mut app.disk, &root);
+                hovered = map(ui, app, &root);
             });
         });
         ui.add_space(16.0);
         ui.allocate_ui(vec2(side_w, height), |ui| {
             ui.vertical(|ui| {
                 selection_card(ui, app);
-                side_panel(ui, &app.disk, &root, hovered.as_ref());
+                side_panel(ui, app, &root, hovered.as_ref());
             });
         });
     });
+    confirm_modal(&ctx, app);
 }
 
 fn scanning(ui: &mut Ui, st: &DiskState, p: &Progress) {
@@ -308,7 +521,7 @@ fn scanning(ui: &mut Ui, st: &DiskState, p: &Progress) {
         );
         ui.add_space(4.0);
         ui.label(dim(format!(
-            "{} files · {} of {} so far. Rustle only reads; nothing is changed.",
+            "{} files · {} of {} so far. Only the first time: after this Disk opens at once.",
             group_digits(files),
             fmt_bytes(bytes),
             fmt_bytes(used)
@@ -328,10 +541,68 @@ fn scanning(ui: &mut Ui, st: &DiskState, p: &Progress) {
     });
 }
 
-/// Breadcrumb, mode switch and the map. Returns the block under the pointer.
-fn map(ui: &mut Ui, st: &mut DiskState, root: &Arc<Dir>) -> Option<(Block, usize)> {
-    // breadcrumb: This PC > C: > Users > ...
+/// A small round ‹ or › button.
+fn nav_button(ui: &mut Ui, back: bool, enabled: bool, tip: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+    let hot = enabled && resp.hovered();
+    let p = ui.painter();
+    if hot {
+        p.rect_filled(r, 13.0, SURFACE_HI);
+    }
+    let c = if !enabled {
+        BORDER_HI
+    } else if hot {
+        TEXT
+    } else {
+        DIM
+    };
+    let (cx, cy) = (r.center().x, r.center().y);
+    let dx = if back { 2.5 } else { -2.5 };
+    let s = Stroke::new(1.8, c);
+    p.line_segment([pos2(cx + dx, cy - 5.0), pos2(cx - dx, cy)], s);
+    p.line_segment([pos2(cx - dx, cy), pos2(cx + dx, cy + 5.0)], s);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip)
+            .clicked()
+    } else {
+        false
+    }
+}
+
+/// Back/forward, breadcrumb, mode switch and the map. Returns the block under the pointer.
+fn map(ui: &mut Ui, app: &mut App, root: &Arc<Dir>) -> Option<(Block, usize)> {
+    let now = ui.input(|i| i.time);
+    let mode = app.cfg.disk_delete;
+    let st = &mut app.disk;
+
+    // the mouse's back/forward buttons, Alt+←/→ and Backspace move through history
+    let typing = ui.ctx().memory(|m| m.focused().is_some());
+    let (back_in, fwd_in) = ui.input(|i| {
+        (
+            i.pointer.button_pressed(egui::PointerButton::Extra1)
+                || (!typing && i.key_pressed(egui::Key::Backspace))
+                || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)),
+            i.pointer.button_pressed(egui::PointerButton::Extra2)
+                || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight)),
+        )
+    });
+    if back_in && st.confirm.is_none() {
+        st.go_back(now);
+    }
+    if fwd_in && st.confirm.is_none() {
+        st.go_forward(now);
+    }
+
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if nav_button(ui, true, !st.back.is_empty(), "Back (Backspace)") {
+            st.go_back(now);
+        }
+        if nav_button(ui, false, !st.forward.is_empty(), "Forward") {
+            st.go_forward(now);
+        }
+        ui.add_space(6.0);
         ui.spacing_mut().item_spacing.x = 6.0;
         let mut crumbs: Vec<(String, usize)> = vec![(st.drive.clone(), 0)];
         let mut d: &Dir = root;
@@ -356,8 +627,10 @@ fn map(ui: &mut Ui, st: &mut DiskState, root: &Arc<Dir>) -> Option<(Block, usize
                 .color(if here { TEXT } else { DIM });
             let r = ui.add(egui::Label::new(text).sense(Sense::click()));
             if !here && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                st.path.truncate(depth);
+                let to = st.path[..depth].to_vec();
+                st.go(to);
                 st.zoom = None;
+                st.fade_from = Some(now);
             }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -373,7 +646,8 @@ fn map(ui: &mut Ui, st: &mut DiskState, root: &Arc<Dir>) -> Option<(Block, usize
         area.min,
         vec2(area.width(), (area.height() - 4.0).max(200.0)),
     );
-    ui.allocate_rect(area, Sense::hover());
+    // empty space under the blocks: a click there goes up one level
+    let bg = ui.allocate_rect(area, Sense::click());
     let dir = root.at(&st.path)?;
     let at_top = st.path.is_empty();
     let system = if at_top { st.system_bytes() } else { 0 };
@@ -387,7 +661,6 @@ fn map(ui: &mut Ui, st: &mut DiskState, root: &Arc<Dir>) -> Option<(Block, usize
         free_label(ui, area, used_rect, st.space.0, total, &st.drive);
     }
     // stepping inside: the new level grows out of the clicked block
-    let now = ui.input(|i| i.time);
     if let Some((from, t0)) = st.zoom {
         let t = ((now - t0) / ZOOM_SECS).clamp(0.0, 1.0) as f32;
         let e = 1.0 - (1.0 - t).powi(3);
@@ -401,14 +674,31 @@ fn map(ui: &mut Ui, st: &mut DiskState, root: &Arc<Dir>) -> Option<(Block, usize
             ui.ctx().request_repaint();
         }
     }
+    // after back, up or a fresh scan, the blocks settle in instead of jumping
+    let settle = match st.fade_from {
+        Some(t0) => {
+            let t = ((now - t0) / FADE_SECS).clamp(0.0, 1.0) as f32;
+            if t >= 1.0 {
+                st.fade_from = None;
+            } else {
+                ui.ctx().request_repaint();
+            }
+            1.0 - (1.0 - t).powi(2)
+        }
+        None => 1.0,
+    };
 
     let rects = layout(&blocks, used_rect);
     let pointer = ui.input(|i| i.pointer.hover_pos());
-    let over = pointer.and_then(|p| rects.iter().position(|r| r.contains(p)));
+    let over = pointer
+        .filter(|_| st.confirm.is_none())
+        .and_then(|p| rects.iter().position(|r| r.contains(p)));
     let any_hover =
         ui.ctx()
             .animate_bool_with_time(ui.scope_id().with("disk-any"), over.is_some(), 0.12);
-    let mut clicked = None;
+    let ctrl = ui.input(|i| i.modifiers.command);
+    let mut open = None;
+    let mut ask: Option<(Vec<(String, u64)>, How)> = None;
     let places = crate::sys::clean::places();
     for (i, (b, r)) in blocks.iter().zip(&rects).enumerate() {
         let r = r.shrink(1.5);
@@ -420,230 +710,238 @@ fn map(ui: &mut Ui, st: &mut DiskState, root: &Arc<Dir>) -> Option<(Block, usize
             .with(("blk", st.path.len(), i, b.label.as_str()));
         let resp = ui.interact(r, id, Sense::click());
         let opens = matches!(b.kind, BlockKind::Dir(_));
-        if opens {
+        let full = match b.kind {
+            BlockKind::Dir(_) | BlockKind::File => Some(st.full_path(Some(&b.label))),
+            _ => None,
+        };
+        let refusal = full
+            .as_ref()
+            .and_then(|p| crate::engine::clean::disk_refusal(std::path::Path::new(p), &places));
+        if opens || full.is_some() {
             resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
         }
         let mine = over == Some(i);
-        let open_t = ui
-            .ctx()
-            .animate_bool_with_time(id.with("open"), mine || st.all_levels, 0.2);
+        let picked = full.as_ref().is_some_and(|p| st.picked.contains_key(p));
         let mut fill = base_color(b, i);
         if !mine && !st.all_levels {
-            fill = mix(fill, BG, 0.45 * any_hover);
+            fill = mix(fill, BG, 0.28 * any_hover);
+        }
+        if settle < 1.0 {
+            fill = mix(BG, fill, 0.35 + 0.65 * settle);
         }
         let p = ui.painter();
         p.rect(r, 6.0, fill, Stroke::NONE, StrokeKind::Inside);
-        // open: the folder's own blocks, inset under a small name tag
+
+        // "All levels": every folder shows its own blocks under a small name tag
         let mut drew_children = false;
-        if let BlockKind::Dir(di) = b.kind
-            && open_t > 0.01
+        if st.all_levels
+            && let BlockKind::Dir(di) = b.kind
             && r.width() > 40.0
             && r.height() > 40.0
             && let Some(child) = dir.dirs.get(di)
         {
-            let (skip, child) = disk::through_single(child);
-            let kids = disk::blocks(child, 0);
-            if kids.len() > 1 {
-                let inner = Rect::from_min_max(
-                    pos2(r.left() + 4.0, r.top() + 24.0),
-                    r.max - vec2(4.0, 4.0),
-                );
-                for (j, (kb, kr)) in kids.iter().zip(layout(&kids, inner)).enumerate() {
-                    let kr = kr.shrink(0.75);
-                    if kr.width() < 1.0 || kr.height() < 1.0 {
-                        continue;
-                    }
-                    let step = [0.10, 0.22, 0.04, 0.30, 0.16][j % 5];
-                    let kc = match kb.kind {
-                        BlockKind::Loose | BlockKind::More => mix(fill, BG, 0.45),
-                        // darker steps mostly; light ones stay subtle so text keeps contrast
-                        _ if j % 2 == 0 => mix(fill, BG, step),
-                        _ => mix(fill, TEXT, step * 0.35),
-                    };
-                    let kc = mix(fill, kc, open_t);
-                    p.rect(kr, 4.0, kc, Stroke::NONE, StrokeKind::Inside);
-                    if open_t > 0.6 {
-                        block_label(ui, kr, kb, 11.5, open_t);
-                    }
-                }
-                // name tag on the folder
-                let tag = if skip.is_empty() {
-                    format!("{} · {}", b.label, fmt_bytes(b.bytes))
-                } else {
-                    format!("{} › {} · {}", b.label, child.name, fmt_bytes(b.bytes))
-                };
-                let g = elide(
-                    ui,
-                    &tag,
-                    FontId::new(11.5, semibold()),
-                    r.width() - 16.0,
-                    TEXT,
-                );
-                let tr = Rect::from_min_size(r.min + vec2(4.0, 3.0), g.size() + vec2(12.0, 6.0));
-                p.rect(
-                    tr,
-                    CornerRadius::same(5),
-                    mix(fill, BG, 0.35),
-                    Stroke::NONE,
-                    StrokeKind::Inside,
-                );
-                p.galley(tr.min + vec2(6.0, 3.0), g, TEXT);
-                drew_children = true;
-            }
+            drew_children = children(ui, r, b, child, fill);
         }
-        if mine {
-            p.rect(
+        let shown_whole = if drew_children {
+            true
+        } else {
+            block_label(ui, r, b)
+        };
+        if mine || picked {
+            let (w, c) = if picked {
+                (2.0, ACCENT)
+            } else {
+                (1.5, mix(fill, TEXT, 0.6))
+            };
+            ui.painter().rect(
                 r,
                 6.0,
                 Color32::TRANSPARENT,
-                Stroke::new(1.5, mix(fill, TEXT, 0.55)),
+                Stroke::new(w, c),
                 StrokeKind::Inside,
             );
         }
-        if !drew_children {
-            block_label(ui, r, b, 12.5, 1.0);
-        }
-        if !drew_children && (r.width() < 70.0 || r.height() < 36.0) {
+        if !shown_whole {
             resp.clone()
                 .on_hover_text(format!("{}\n{}", b.label, fmt_bytes(b.bytes)));
         }
-        let full = match b.kind {
-            BlockKind::Dir(di) => dir.dirs.get(di).map(|_| st.full_path(Some(&b.label))),
-            BlockKind::File => Some(st.full_path(Some(&b.label))),
-            _ => None,
-        };
-        // a tick box in the corner: on the block you point at, or on all once one is ticked
-        let mut ticked_now = false;
-        if let Some(path) = &full
-            && r.width() >= 30.0
-            && r.height() >= 26.0
-        {
-            let picked = st.picked.contains_key(path);
-            let refusal = crate::engine::clean::disk_refusal(std::path::Path::new(path), &places);
-            // by the pointer, not the block's hover: over the box itself the block is not hovered
-            let pointed = mine || ui.rect_contains_pointer(r);
-            // once something is ticked, the others offer a box too, but only where it fits
-            // beside the name and only when they could be ticked at all
-            let show_box = picked
-                || pointed
-                || (!st.picked.is_empty() && refusal.is_none() && r.width() >= 110.0);
-            if show_box {
-                let bx =
-                    Rect::from_min_size(pos2(r.right() - 24.0, r.top() + 6.0), vec2(18.0, 18.0));
-                let tick = ui
-                    .interact(bx.expand(4.0), id.with("tick"), Sense::click())
-                    .on_hover_cursor(if refusal.is_some() {
-                        egui::CursorIcon::NotAllowed
-                    } else {
-                        egui::CursorIcon::PointingHand
-                    });
-                let tick = match refusal {
-                    Some(why) => tick.on_hover_text(why),
-                    None => tick.on_hover_text(if picked { "Untick" } else { "Tick to delete" }),
-                };
-                let p = ui.painter();
-                if picked {
-                    p.rect(bx, 5.0, ACCENT, Stroke::NONE, StrokeKind::Inside);
-                    p.line_segment(
-                        [
-                            bx.left_center() + vec2(4.0, 0.0),
-                            bx.center_bottom() + vec2(-1.0, -5.0),
-                        ],
-                        Stroke::new(2.0, ON_ACCENT),
-                    );
-                    p.line_segment(
-                        [
-                            bx.center_bottom() + vec2(-1.0, -5.0),
-                            bx.right_top() + vec2(-4.0, 5.0),
-                        ],
-                        Stroke::new(2.0, ON_ACCENT),
-                    );
-                } else {
-                    let edge = if refusal.is_some() {
-                        mix(fill, BG, 0.3)
-                    } else {
-                        mix(fill, TEXT, 0.6)
-                    };
-                    p.rect(
-                        bx,
-                        5.0,
-                        mix(fill, BG, 0.35),
-                        Stroke::new(1.5, edge),
-                        StrokeKind::Inside,
-                    );
-                }
-                if tick.clicked() && refusal.is_none() {
-                    ticked_now = true;
-                    if picked {
-                        st.picked.remove(path);
-                    } else {
+        if resp.clicked() {
+            match (&full, ctrl) {
+                // Ctrl+click: add to or take from the selection
+                (Some(path), true) if refusal.is_none() => {
+                    if st.picked.remove(path).is_none() {
                         st.picked.insert(path.clone(), b.bytes);
                     }
                 }
+                (_, false) if opens => open = Some((i, r)),
+                // a file cannot be opened: a click selects it
+                (Some(path), false) if refusal.is_none() => {
+                    let only = st.picked.len() == 1 && st.picked.contains_key(path);
+                    st.picked.clear();
+                    if !only {
+                        st.picked.insert(path.clone(), b.bytes);
+                    }
+                }
+                _ => {}
             }
-            if picked {
-                ui.painter().rect(
-                    r,
-                    6.0,
-                    Color32::TRANSPARENT,
-                    Stroke::new(2.0, ACCENT),
-                    StrokeKind::Inside,
-                );
-            }
-        }
-        if resp.clicked() && opens && !ticked_now {
-            clicked = Some((i, r));
         }
         if let Some(path) = full {
             let is_file = b.kind == BlockKind::File;
+            let item = (path.clone(), b.bytes);
             resp.context_menu(|ui| {
+                ui.set_min_width(210.0);
                 if ui.button("Open in File Explorer").clicked() {
                     open_in_explorer(&path, is_file);
+                    ui.close();
+                }
+                ui.separator();
+                let ok = refusal.is_none();
+                let r1 = ui.add_enabled(ok, egui::Button::new("Move to Recycle Bin"));
+                let r2 = ui.add_enabled(
+                    ok,
+                    egui::Button::new(RichText::new("Delete permanently…").color(DANGER)),
+                );
+                if let Some(why) = refusal {
+                    ui.label(RichText::new(why).size(11.5).color(FAINT));
+                }
+                if r1.clicked() {
+                    ask = Some((vec![item.clone()], How::RecycleBin));
+                    ui.close();
+                }
+                if r2.clicked() {
+                    ask = Some((vec![item.clone()], How::Forever));
                     ui.close();
                 }
             });
         }
     }
-    if let Some((i, r)) = clicked
+    if let Some((items, how)) = ask {
+        st.request(ui.ctx(), items, how, mode);
+    }
+    if let Some((i, r)) = open
         && let BlockKind::Dir(di) = blocks[i].kind
     {
-        st.path.push(di);
+        let mut to = st.path.clone();
+        to.push(di);
         if let Some(d) = dir.dirs.get(di) {
-            st.path.extend(disk::through_single(d).0);
+            to.extend(disk::through_single(d).0);
         }
+        st.go(to);
         st.zoom = Some((r, now));
+        st.fade_from = None;
         ui.ctx().request_repaint();
+    } else if bg.clicked() && over.is_none() && !ctrl {
+        st.go_up(now);
     }
     over.map(|i| (blocks[i].clone(), i))
 }
 
-/// Name and size inside a block, only as much as fits.
-fn block_label(ui: &Ui, r: Rect, b: &Block, size: f32, alpha: f32) {
-    let text = TEXT.gamma_multiply(alpha);
-    let dimc = DIM.gamma_multiply(alpha);
-    let w = r.width() - 14.0;
-    if w < 26.0 || r.height() < 20.0 {
-        return;
+/// A folder's own blocks inside its block, under a name tag. False when it has nothing to show.
+fn children(ui: &Ui, r: Rect, b: &Block, child: &Dir, fill: Color32) -> bool {
+    let (skip, child) = disk::through_single(child);
+    let kids = disk::blocks(child, 0);
+    if kids.len() < 2 {
+        return false;
     }
     let p = ui.painter();
-    if r.height() >= 44.0 {
-        // the name leaves the top-right corner to the tick box
-        let g = elide(ui, &b.label, FontId::new(size, semibold()), w - 22.0, text);
-        p.galley(r.min + vec2(8.0, 7.0), g, text);
-        let s = elide(
-            ui,
-            &fmt_bytes(b.bytes),
-            FontId::new(size - 1.0, medium()),
-            w,
-            dimc,
-        );
-        p.galley(r.min + vec2(8.0, 9.0 + size + 2.0), s, dimc);
-    } else {
-        let line = format!("{} · {}", b.label, fmt_bytes(b.bytes));
-        let g = elide(ui, &line, FontId::new(size - 1.0, medium()), w, text);
-        let y = r.center().y - g.size().y / 2.0;
-        p.galley(pos2(r.left() + 7.0, y), g, text);
+    let inner = Rect::from_min_max(pos2(r.left() + 4.0, r.top() + 24.0), r.max - vec2(4.0, 4.0));
+    for (j, (kb, kr)) in kids.iter().zip(layout(&kids, inner)).enumerate() {
+        let kr = kr.shrink(0.75);
+        if kr.width() < 1.0 || kr.height() < 1.0 {
+            continue;
+        }
+        let step = [0.10, 0.22, 0.04, 0.30, 0.16][j % 5];
+        let kc = match kb.kind {
+            BlockKind::Loose | BlockKind::More => mix(fill, BG, 0.45),
+            // darker steps mostly; light ones stay subtle so text keeps contrast
+            _ if j % 2 == 0 => mix(fill, BG, step),
+            _ => mix(fill, TEXT, step * 0.35),
+        };
+        p.rect(kr, 4.0, kc, Stroke::NONE, StrokeKind::Inside);
+        small_label(ui, kr, kb);
     }
+    let tag = if skip.is_empty() {
+        format!("{} · {}", b.label, fmt_bytes(b.bytes))
+    } else {
+        format!("{} › {} · {}", b.label, child.name, fmt_bytes(b.bytes))
+    };
+    if let Some(g) = fit(
+        ui,
+        &tag,
+        FontId::new(11.5, semibold()),
+        r.width() - 20.0,
+        TEXT,
+    ) {
+        let tr = Rect::from_min_size(r.min + vec2(4.0, 3.0), g.size() + vec2(12.0, 6.0));
+        p.rect(
+            tr,
+            CornerRadius::same(5),
+            mix(fill, BG, 0.35),
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+        p.galley(tr.min + vec2(6.0, 3.0), g, TEXT);
+    }
+    true
+}
+
+/// One line inside a child block of "All levels", only when at least 4 letters fit.
+fn small_label(ui: &Ui, r: Rect, b: &Block) {
+    if r.height() < 18.0 {
+        return;
+    }
+    if let Some(g) = fit(
+        ui,
+        &b.label,
+        FontId::new(11.0, medium()),
+        r.width() - 10.0,
+        TEXT,
+    ) {
+        ui.painter().galley(r.min + vec2(5.0, 4.0), g, TEXT);
+    }
+}
+
+/// Name and size inside a block, only as much as reads well: a name shows only when at least
+/// 4 letters of it fit, the size only when there is room under it. True when the block shows
+/// its whole name and size (no tooltip needed).
+fn block_label(ui: &Ui, r: Rect, b: &Block) -> bool {
+    let w = r.width() - 16.0;
+    if w < 24.0 || r.height() < 22.0 {
+        return false;
+    }
+    let p = ui.painter();
+    let size = fmt_bytes(b.bytes);
+    let name_font = FontId::new(12.5, semibold());
+    let size_font = FontId::new(11.5, medium());
+    if r.height() >= 46.0 {
+        let Some(g) = fit(ui, &b.label, name_font, w, TEXT) else {
+            return false;
+        };
+        let whole_name = g.text() == b.label;
+        p.galley(r.min + vec2(8.0, 7.0), g, TEXT);
+        let s = ui.painter().layout_no_wrap(size, size_font, DIM);
+        if s.size().x <= w {
+            p.galley(r.min + vec2(8.0, 25.0), s, DIM);
+            return whole_name;
+        }
+        return false;
+    }
+    // a short block: "name · size" on one line when it all fits, else just the name
+    let line = format!("{} · {}", b.label, size);
+    let one = ui
+        .painter()
+        .layout_no_wrap(line, FontId::new(11.5, medium()), TEXT);
+    let (g, whole) = if one.size().x <= w {
+        (one, true)
+    } else {
+        match fit(ui, &b.label, FontId::new(11.5, medium()), w, TEXT) {
+            Some(g) => (g, false),
+            None => return false,
+        }
+    };
+    let y = r.center().y - g.size().y / 2.0;
+    p.galley(pos2(r.left() + 8.0, y), g, TEXT);
+    whole
 }
 
 /// "FREE 412.0 GB" in the corner of the L, where the free space is.
@@ -682,10 +980,15 @@ fn free_label(ui: &Ui, area: Rect, used: Rect, free: u64, total: u64, drive: &st
     );
 }
 
-fn side_panel(ui: &mut Ui, st: &DiskState, root: &Arc<Dir>, hovered: Option<&(Block, usize)>) {
+/// What is under the pointer, or else the folder you are in, with the way to delete it.
+fn side_panel(ui: &mut Ui, app: &mut App, root: &Arc<Dir>, hovered: Option<&(Block, usize)>) {
+    let ctx = ui.ctx().clone();
+    let mode = app.cfg.disk_delete;
+    let st = &mut app.disk;
     let Some(here) = root.at(&st.path) else {
         return;
     };
+    let mut ask: Option<How> = None;
     card(ui, |ui| {
         let (name, bytes, files, inner): (String, u64, Option<u64>, Option<&Dir>) = match hovered {
             Some((b, _)) => match b.kind {
@@ -715,11 +1018,18 @@ fn side_panel(ui: &mut Ui, st: &DiskState, root: &Arc<Dir>, hovered: Option<&(Bl
             if hovered.is_some() {
                 "Pointing at"
             } else {
-                "Showing"
+                "You are in"
             },
         );
         ui.add_space(2.0);
-        ui.label(RichText::new(&name).size(16.0).family(semibold()));
+        let g = elide(
+            ui,
+            &name,
+            FontId::new(16.0, semibold()),
+            ui.available_width(),
+            TEXT,
+        );
+        ui.label(g);
         ui.add_space(6.0);
         let (v, u) = fmt_bytes(bytes)
             .split_once(' ')
@@ -739,8 +1049,10 @@ fn side_panel(ui: &mut Ui, st: &DiskState, root: &Arc<Dir>, hovered: Option<&(Bl
         if let Some((b, _)) = hovered {
             ui.add_space(4.0);
             let hint = match b.kind {
-                BlockKind::Dir(_) => "Click to open it. Right-click to show it in File Explorer.",
-                BlockKind::File => "One file. Right-click to show it in File Explorer.",
+                BlockKind::Dir(_) => {
+                    "Click to open. Right-click to delete it or show it in File Explorer."
+                }
+                BlockKind::File => "One file. Click to select it, right-click for more.",
                 BlockKind::Loose => "Files too small to draw one by one, added up.",
                 BlockKind::More => "Many small items, added up so the map stays readable.",
                 BlockKind::System => {
@@ -756,7 +1068,7 @@ fn side_panel(ui: &mut Ui, st: &DiskState, root: &Arc<Dir>, hovered: Option<&(Bl
                 eyebrow(ui, "Biggest inside");
                 ui.add_space(6.0);
                 let top = kids.first().map_or(1, |k| k.bytes).max(1);
-                for (j, k) in kids.iter().take(7).enumerate() {
+                for (j, k) in kids.iter().take(6).enumerate() {
                     let (row, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
                     let p = ui.painter();
@@ -791,16 +1103,62 @@ fn side_panel(ui: &mut Ui, st: &DiskState, root: &Arc<Dir>, hovered: Option<&(Bl
         if button(ui, "Open in File Explorer", Tone::Quiet, true).clicked() {
             open_in_explorer(&path, false);
         }
-        ui.add_space(6.0);
+        // the folder you are in can go from here; a pointed-at block cannot (the pointer
+        // leaves it on the way), so it uses right-click instead
+        if hovered.is_none() && !st.path.is_empty() && st.deleting.is_none() {
+            let refusal = crate::engine::clean::disk_refusal(
+                std::path::Path::new(&path),
+                &crate::sys::clean::places(),
+            );
+            ui.add_space(10.0);
+            match refusal {
+                Some(why) => {
+                    ui.label(RichText::new(why).size(11.5).color(FAINT));
+                }
+                None => {
+                    if button(ui, "Move this folder to the Recycle Bin", Tone::Quiet, true)
+                        .clicked()
+                    {
+                        ask = Some(How::RecycleBin);
+                    }
+                    ui.add_space(6.0);
+                    if mode == DiskDelete::Forever {
+                        if button(ui, "Delete this folder for good", Tone::Danger, true).clicked() {
+                            ask = Some(How::Forever);
+                        }
+                    } else if hold_button(
+                        ui,
+                        &format!("Hold to delete for good · {}", fmt_bytes(here.size)),
+                        &mut st.side_held,
+                        true,
+                    ) {
+                        // the hold was the confirmation
+                        ask = Some(How::Forever);
+                    }
+                }
+            }
+        }
+        ui.add_space(8.0);
         ui.label(
             RichText::new(format!(
-                "Read in {:.1} s · only read, nothing changed",
+                "Read in {:.1} s · scans only read, nothing moves until you delete",
                 st.took
             ))
             .size(11.5)
             .color(FAINT),
         );
     });
+    if let Some(how) = ask {
+        let item = (st.full_path(None), here.size);
+        // a folder deleted while you are in it: step out first
+        let now = ctx.input(|i| i.time);
+        st.go_up(now);
+        if how == How::Forever {
+            st.delete(&ctx, vec![item], How::Forever);
+        } else {
+            st.request(&ctx, vec![item], how, mode);
+        }
+    }
 }
 
 fn open_in_explorer(path: &str, select: bool) {
@@ -813,8 +1171,8 @@ fn open_in_explorer(path: &str, select: bool) {
     let _ = c.spawn();
 }
 
-/// What is ticked, and the one Delete button. The first Delete asks how (Recycle Bin or for
-/// good) with a "don't ask again"; after that, Delete just does the remembered thing.
+/// While deleting: a bar. With a selection: what is in it and one Delete button that does
+/// what Settings says (ask, Recycle Bin, or for good).
 fn selection_card(ui: &mut Ui, app: &mut App) {
     let ctx = ui.ctx().clone();
     if let Some(prog) = app.disk.deleting.clone() {
@@ -858,9 +1216,8 @@ fn selection_card(ui: &mut Ui, app: &mut App) {
     let n = app.disk.picked.len();
     let bytes: u64 = app.disk.picked.values().sum();
     let mode = app.cfg.disk_delete;
-    let mut go: Option<How> = None;
     card(ui, |ui| {
-        eyebrow(ui, "Ticked");
+        eyebrow(ui, "Selected");
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             big_number(ui, &fmt_bytes(bytes), "", 26.0);
@@ -890,10 +1247,21 @@ fn selection_card(ui: &mut Ui, app: &mut App) {
         };
         ui.horizontal(|ui| {
             if button(ui, &label, tone, true).clicked() {
+                let items: Vec<(String, u64)> = app
+                    .disk
+                    .picked
+                    .iter()
+                    .map(|(p, b)| (p.clone(), *b))
+                    .collect();
                 match mode {
-                    DiskDelete::Ask => app.disk.confirm = true,
-                    DiskDelete::RecycleBin => go = Some(How::RecycleBin),
-                    DiskDelete::Forever => go = Some(How::Forever),
+                    DiskDelete::Ask => {
+                        app.disk.confirm = Some(Confirm {
+                            items,
+                            forever_only: false,
+                        });
+                    }
+                    DiskDelete::RecycleBin => app.disk.delete(&ctx, items, How::RecycleBin),
+                    DiskDelete::Forever => app.disk.delete(&ctx, items, How::Forever),
                 }
             }
             if button(ui, "Clear", Tone::Quiet, true).clicked() {
@@ -903,7 +1271,9 @@ fn selection_card(ui: &mut Ui, app: &mut App) {
         ui.add_space(6.0);
         ui.label(
             RichText::new(match mode {
-                DiskDelete::Ask => "You choose Recycle Bin or for good.",
+                DiskDelete::Ask => {
+                    "Ctrl+click blocks to add more. You choose Recycle Bin or for good."
+                }
                 DiskDelete::RecycleBin => {
                     "Goes to the Recycle Bin without asking. Change it in Settings."
                 }
@@ -914,56 +1284,73 @@ fn selection_card(ui: &mut Ui, app: &mut App) {
         );
     });
     ui.add_space(12.0);
-    if app.disk.confirm {
-        let mut close = false;
-        egui::Modal::new(egui::Id::unique("disk-delete")).show(&ctx, |ui| {
-            ui.set_width(400.0);
-            ui.label(
-                RichText::new(format!(
-                    "Delete {n} item{} · {}?",
-                    if n == 1 { "" } else { "s" },
-                    fmt_bytes(bytes)
-                ))
+}
+
+/// Recycle Bin or for good. Deleting for good is a 1.5 s hold, never a single click.
+fn confirm_modal(ctx: &egui::Context, app: &mut App) {
+    let Some(c) = &app.disk.confirm else { return };
+    let n = c.items.len();
+    let bytes: u64 = c.items.iter().map(|x| x.1).sum();
+    let forever_only = c.forever_only;
+    let first = c
+        .items
+        .first()
+        .map(|x| x.0.rsplit('\\').next().unwrap_or(&x.0).to_string())
+        .unwrap_or_default();
+    let mut go: Option<How> = None;
+    let mut close = false;
+    egui::Modal::new(egui::Id::unique("disk-delete")).show(ctx, |ui| {
+        ui.set_width(420.0);
+        let what = if n == 1 {
+            format!("“{first}”")
+        } else {
+            format!("{n} items")
+        };
+        ui.label(
+            RichText::new(format!("Delete {what} · {}?", fmt_bytes(bytes)))
                 .size(18.0)
                 .family(semibold()),
-            );
-            ui.add_space(4.0);
-            ui.label(dim(
-                "The Recycle Bin keeps them until you empty it. Deleting for good frees the space now and cannot be undone.",
-            ));
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if button(ui, "Move to Recycle Bin", Tone::Primary, true).clicked() {
-                    go = Some(How::RecycleBin);
-                }
-                if button(ui, "Delete for good", Tone::Danger, true).clicked() {
-                    go = Some(How::Forever);
-                }
-                if button(ui, "Cancel", Tone::Quiet, true).clicked() {
-                    close = true;
-                }
-            });
+        );
+        ui.add_space(4.0);
+        ui.label(dim(if forever_only {
+            "This frees the space now and cannot be undone. Hold the button to confirm."
+        } else {
+            "The Recycle Bin keeps them until you empty it. Deleting for good frees the space now and cannot be undone."
+        }));
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if !forever_only && button(ui, "Move to Recycle Bin", Tone::Primary, true).clicked() {
+                go = Some(How::RecycleBin);
+            }
+            if hold_button(ui, "Hold to delete for good", &mut app.disk.held, true) {
+                go = Some(How::Forever);
+            }
+            if button(ui, "Cancel", Tone::Quiet, true).clicked() {
+                close = true;
+            }
+        });
+        if !forever_only {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 toggle(ui, &mut app.disk.dont_ask);
                 ui.label(dim("Don't ask again: Delete does this every time"));
             });
-        });
-        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            app.disk.confirm = false;
         }
-        if let Some(how) = go
-            && app.disk.dont_ask
-        {
+    });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.disk.confirm = None;
+        app.disk.held = None;
+        return;
+    }
+    if let Some(how) = go {
+        if app.disk.dont_ask && !forever_only {
             app.cfg.disk_delete = match how {
                 How::RecycleBin => DiskDelete::RecycleBin,
                 How::Forever => DiskDelete::Forever,
             };
             app.save_cfg();
         }
-    }
-    if let Some(how) = go {
-        app.disk.note = None;
-        app.disk.delete(&ctx, how);
+        let items = app.disk.confirm.take().map(|c| c.items).unwrap_or_default();
+        app.disk.delete(ctx, items, how);
     }
 }
