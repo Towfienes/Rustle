@@ -3,7 +3,7 @@
 use crate::config::Config;
 use crate::engine::command::{self, Command};
 use crate::engine::games::Mode;
-use crate::engine::session::{self, Notice, Session};
+use crate::engine::session::{Notice, Session};
 use crate::sys::ffi::*;
 use crate::sys::tray::{Tray, TrayEvent};
 use crate::sys::{events, system};
@@ -96,18 +96,6 @@ pub fn run() {
                         };
                         notices.extend(session.handle(Command::SetMode(to)));
                         next = Instant::now();
-                    }
-                    TrayEvent::Max => {
-                        let ok = system::message_box(
-                            "MAX boost closes every app on the MAX list, including Claude, Codex and Orca.\n\
-                             Unsaved agent work will be lost.\n\nContinue?",
-                            "Rustle MAX boost",
-                            MB_YESNO | MB_ICONWARNING,
-                        );
-                        if ok == IDYES {
-                            let msg = session::max_boost(&session.cfg);
-                            t.balloon("MAX boost done", &msg);
-                        }
                     }
                 }
             }

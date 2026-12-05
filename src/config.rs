@@ -91,8 +91,6 @@ pub struct Config {
     pub never_touch: Vec<String>,
     /// Closed when gaming mode starts; reopened on restore if they had a window.
     pub close_apps: Vec<String>,
-    /// Closed only by the MAX boost.
-    pub max_close: Vec<String>,
     pub workers: Vec<WorkerGroup>,
     /// Child processes that mean "this worker is building or testing": the unit stays busy.
     pub busy_markers: Vec<String>,
@@ -190,32 +188,17 @@ impl Default for Config {
                 "audiodg",
                 "Rustle",
             ]),
+            // updaters, helpers and background downloaders: nobody misses them mid-game
             close_apps: strings(&[
-                "Zalo",
-                "ZaloCall",
-                "Sideloadly*",
-                "MCHOSE*",
-                "iTunesHelper",
-                "BraveUpdate",
-                "OneDrive",
-                "Wispr*",
-                "Teams",
-                "ms-teams",
                 "GoogleUpdate",
                 "MicrosoftEdgeUpdate",
+                "BraveUpdate",
                 "BackgroundDownload",
                 "AdobeARM",
-            ]),
-            max_close: strings(&[
-                "claude",
-                "codex",
-                "agy",
-                "Orca",
-                "node",
-                "codebase-memory-mcp",
-                "chrome-headless-shell",
-                "OpenConsole",
-                "python",
+                "iTunesHelper",
+                "jusched",
+                "OneDriveStandaloneUpdater",
+                "software_reporter_tool",
             ]),
             workers: vec![
                 WorkerGroup {
