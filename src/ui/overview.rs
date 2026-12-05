@@ -221,6 +221,16 @@ fn row_phase(row: &AppRow, st: Option<&Status>) -> Option<Phase> {
     }))
 }
 
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// Which sessions a Rest press on a grouped row reaches: all of them when there is one, else
+/// those quiet for 15 s or more (or already resting).
+pub fn rest_target(phase: Option<Phase>, quiet_secs: u64, sessions: usize) -> bool {
+    sessions == 1 || phase != Some(Phase::Working) || quiet_secs >= 15
+}
+
 /// A background helper of some app (updater, notifier...) that nothing needs right now: worth
 /// closing. Only a hint; End task stays behind the right-click and its confirmation.
 pub fn can_close(name: &str, kind: Kind, cpu: f32) -> bool {
@@ -544,23 +554,36 @@ fn process_row(
                 TEXT,
             );
             if b.clicked() {
-                let labels: Vec<String> = st
-                    .map(|s| {
-                        s.units
-                            .iter()
-                            .filter(|u| u.process == row.name)
-                            .map(|u| u.label.clone())
-                            .collect()
-                    })
+                let mine: Vec<&crate::engine::status::UnitStatus> = st
+                    .map(|s| s.units.iter().filter(|u| u.process == row.name).collect())
                     .unwrap_or_default();
-                for l in labels {
+                // Rest on a row of many sessions rests the idle ones: the one you are typing in
+                // would wake straight back up
+                let picked: Vec<String> = mine
+                    .iter()
+                    .filter(|u| *label != "Rest" || rest_target(u.phase, u.quiet_secs, mine.len()))
+                    .map(|u| u.label.clone())
+                    .collect();
+                for l in &picked {
                     app.send(match *label {
-                        "Rest" => Command::Rest(l),
-                        "Wake" => Command::Wake(l),
-                        _ => Command::Trim(l),
+                        "Rest" => Command::Rest(l.clone()),
+                        "Wake" => Command::Wake(l.clone()),
+                        _ => Command::Trim(l.clone()),
                     });
                 }
-                app.toast(format!("{}: {}", row.display, label.to_lowercase()));
+                let skipped = mine.len() - picked.len();
+                app.toast(match (*label, picked.len(), skipped) {
+                    ("Rest", 0, _) => {
+                        format!("{}: every session is working right now", row.display)
+                    }
+                    ("Rest", n, 0) => format!("{}: resting {n} session{}", row.display, plural(n)),
+                    ("Rest", n, k) => format!(
+                        "{}: resting {n} idle session{}, {k} still working",
+                        row.display,
+                        plural(n)
+                    ),
+                    _ => format!("{}: {}", row.display, label.to_lowercase()),
+                });
             }
         }
     }
@@ -863,5 +886,18 @@ mod tests {
         );
         assert!(!can_close("chrome", Kind::App, 0.0));
         assert!(!can_close("searchhost", Kind::Windows, 0.0));
+    }
+
+    #[test]
+    fn rest_on_a_group_skips_the_working_session() {
+        use super::rest_target;
+        use crate::engine::brain::Phase;
+        assert!(!rest_target(Some(Phase::Working), 2, 6), "typing in it");
+        assert!(rest_target(Some(Phase::Working), 40, 6), "quiet");
+        assert!(
+            rest_target(Some(Phase::Working), 0, 1),
+            "only one: do as asked"
+        );
+        assert!(rest_target(Some(Phase::Resting), 0, 6));
     }
 }
