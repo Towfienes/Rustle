@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="face-g-resting" x1="0.15" y1="0.05" x2="0.85" y2="0.95">
+      <stop offset="0" stop-color="#F6B48C"/><stop offset="0.45" stop-color="#E58A60"/>
+      <stop offset="1" stop-color="#8C4A31"/></linearGradient>
+    <linearGradient id="edge-resting" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8C4A31"/><stop offset="1" stop-color="#4A2418"/></linearGradient>
+    <linearGradient id="floor-resting" x1="0.2" y1="0.1" x2="0.8" y2="0.9">
+      <stop offset="0" stop-color="#6E3926"/><stop offset="1" stop-color="#BD6D4B"/></linearGradient>
+    <linearGradient id="wall-resting" x1="0.2" y1="0.1" x2="0.8" y2="0.9">
+      <stop offset="0" stop-color="#4A2418" stop-opacity="0.9"/>
+      <stop offset="0.5" stop-color="#8C4A31" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#F6B48C" stop-opacity="0.95"/></linearGradient>
+    <linearGradient id="rimlight-resting" x1="0.1" y1="0" x2="0.7" y2="0.8">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.75"/><stop offset="0.5" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="leaf-resting" gradientUnits="userSpaceOnUse" x1="70" y1="40" x2="180" y2="190">
+      <stop offset="0" stop-color="#F6B48C"/><stop offset="1" stop-color="#ED9D74"/></linearGradient>
+    <linearGradient id="leaflight-resting" gradientUnits="userSpaceOnUse" x1="80" y1="40" x2="150" y2="130">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.85"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="pw-resting" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.72"/>
+      <stop offset="0.75" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="pwl-resting" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.58"/>
+      <stop offset="0.6" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="fold-resting" gradientUnits="userSpaceOnUse" x1="0" y1="-42" x2="0" y2="42">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.28"/><stop offset="0.48" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#4A2418" stop-opacity="0.10"/><stop offset="1" stop-color="#4A2418" stop-opacity="0.38"/></linearGradient>
+    <radialGradient id="sky-resting" cx="0.6" cy="0.65" r="0.7">
+      <stop offset="0" stop-color="#1F3B3A"/><stop offset="1" stop-color="#112325"/></radialGradient>
+    <radialGradient id="glow-resting"><stop offset="0.55" stop-color="#E58A60" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#E58A60" stop-opacity="0"/></radialGradient>
+    <clipPath id="face-resting"><circle cx="128" cy="116" r="100"/></clipPath>
+    <clipPath id="rim-resting"><path fill-rule="evenodd"
+      d="M 28 116 a 100 100 0 1 0 200 0 a 100 100 0 1 0 -200 0 Z
+         M 44 116 a 84 84 0 1 0 168 0 a 84 84 0 1 0 -168 0 Z"/></clipPath>
+    <clipPath id="leafclip-resting"><path d="M -68 0 C -62 -53.6 34 -38.9 68 -4 C 38 40.7 -60 50.0 -68 0 Z" transform="translate(128 116) rotate(-38)"/></clipPath>
+    <mask id="moon-resting"><rect x="-80" y="-80" width="160" height="160" fill="#000"/>
+      <circle cx="-16" cy="2" r="27" fill="#fff"/><circle cx="-2" cy="-3" r="23" fill="#000"/></mask>
+    <clipPath id="ca-resting"><circle cx="-16" cy="2" r="27"/></clipPath>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="5"/></filter>
+    <filter id="soft2" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.4"/></filter>
+    <filter id="mglow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="2.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    
+    <filter id="pat-resting" x="0" y="0" width="256" height="256" filterUnits="userSpaceOnUse">
+      <feTurbulence type="fractalNoise" baseFrequency="0.05" numOctaves="4" seed="11" result="n"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0" result="nr"/>
+      <feComposite in="nr" in2="SourceAlpha" operator="arithmetic" k2="1" k3="1" result="sum"/>
+      <feColorMatrix in="sum" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 14 -12.04" result="t1"/>
+      <feColorMatrix in="sum" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 14 -13.299999999999999" result="t2"/>
+      <feFlood flood-color="#3E7F6E"/><feComposite in2="t1" operator="in" result="d"/>
+      <feFlood flood-color="#85C2AC"/><feComposite in2="t2" operator="in" result="l"/>
+      <feMerge><feMergeNode in="d"/><feMergeNode in="l"/></feMerge>
+    </filter>
+  </defs>
+  
+  <ellipse cx="128" cy="236" rx="84" ry="9" fill="#000" opacity="0.5" filter="url(#soft)"/>
+  <circle cx="128" cy="128" r="100" fill="url(#edge-resting)"/>
+  <circle cx="128" cy="116" r="100" fill="url(#face-g-resting)"/>
+  <circle cx="128" cy="116" r="98.8" fill="none" stroke="url(#rimlight-resting)" stroke-width="2.4"/>
+  <circle cx="128" cy="116" r="84" fill="url(#floor-resting)"/>
+  <circle cx="128" cy="116" r="84" fill="none" stroke="url(#wall-resting)" stroke-width="3.5"/>
+  
+      <g clip-path="url(#face-resting)">
+        <rect width="256" height="256" fill="url(#pw-resting)" filter="url(#pat-resting)"/>
+      </g>
+  <g transform="translate(128 116) rotate(-38)">
+    <path d="M -68 0 C -62 -53.6 34 -38.9 68 -4 C 38 40.7 -60 50.0 -68 0 Z" fill="none" stroke="#3E7F6E" stroke-width="7" opacity="0.85"/>
+    <path d="M -64 1 Q -76 4 -84 14" fill="none" stroke="#3E7F6E" stroke-width="10" stroke-linecap="round" opacity="0.85"/>
+  </g>
+  <g transform="translate(132 122) rotate(-38)">
+    <path d="M -68 0 C -62 -53.6 34 -38.9 68 -4 C 38 40.7 -60 50.0 -68 0 Z" fill="#4A2418" opacity="0.6" filter="url(#soft2)"/>
+    <path d="M -64 1 Q -76 4 -84 14" fill="none" stroke="#4A2418" stroke-width="5" stroke-linecap="round" opacity="0.6" filter="url(#soft2)"/>
+  </g>
+  <path d="M -64 1 Q -76 4 -84 14" transform="translate(128 116) rotate(-38)" fill="none" stroke="url(#leaf-resting)" stroke-width="5" stroke-linecap="round"/>
+  <path d="M -68 0 C -62 -53.6 34 -38.9 68 -4 C 38 40.7 -60 50.0 -68 0 Z" transform="translate(128 116) rotate(-38)" fill="url(#leaf-resting)"/>
+  <path d="M -68 0 C -62 -53.6 34 -38.9 68 -4 C 38 40.7 -60 50.0 -68 0 Z" transform="translate(128 116) rotate(-38)" fill="url(#fold-resting)"/>
+  
+      <g clip-path="url(#leafclip-resting)" opacity="0.9">
+        <rect width="256" height="256" fill="url(#pwl-resting)" filter="url(#pat-resting)"/>
+      </g>
+  <path d="M -68 0 C -62 -53.6 34 -38.9 68 -4 C 38 40.7 -60 50.0 -68 0 Z" transform="translate(128 116) rotate(-38)" fill="none" stroke="url(#leaflight-resting)" stroke-width="2"/>
+  <g transform="translate(128 116) rotate(-38)">
+    <path d="M 14 -2 L 62 -1" stroke="#8C4A31" stroke-width="2.4" stroke-linecap="round" opacity="0.55"/>
+    <path d="M 14 -0.6 L 62 0.4" stroke="#fff" stroke-width="1" stroke-linecap="round" opacity="0.35"/>
+    <path d="M 26 -1.5 L 38 -16 M 40 -1.2 L 50 -12 M 26 -1.5 L 38 13 M 40 -1 L 50 10"
+      stroke="#8C4A31" stroke-width="1.8" stroke-linecap="round" opacity="0.4"/>
+    <!-- the crescent is cut into the leaf: cream lit wall, night teal floor shifted up-left -->
+    <g clip-path="url(#ca-resting)" >
+      <g mask="url(#moon-resting)">
+        <rect x="-80" y="-80" width="160" height="160" fill="#FFE6C8"/>
+        <g transform="translate(-2 -2.2)">
+          <rect x="-80" y="-80" width="160" height="160" fill="url(#sky-resting)" mask="url(#moon-resting)"/>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs><mask id="fm-resting"><rect x="-90" y="-90" width="180" height="180" fill="#fff"/>
+    <circle cx="-16" cy="2" r="27" fill="#000"/></mask>
+    <mask id="fc-resting"><rect x="-90" y="-90" width="180" height="180" fill="#000"/>
+    <circle cx="-16" cy="2" r="27" fill="#fff"/><circle cx="-2" cy="-3" r="23" fill="#000"/></mask></defs>
+  <circle cx="128" cy="136" r="118" fill="#3E7F6E"/>
+  <circle cx="128" cy="124" r="118" fill="#85C2AC"/>
+  <g transform="translate(128 128) rotate(-38) scale(1.34)">
+    <path d="M -68 0 C -62 -53.6 34 -38.9 68 -4 C 38 40.7 -60 50.0 -68 0 Z" fill="#FFE6C8"/>
+    <rect x="-90" y="-90" width="180" height="180" fill="#1F3B3A" mask="url(#fc-resting)"/>
+  </g>
+</svg>

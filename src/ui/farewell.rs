@@ -54,6 +54,8 @@ struct Farewell {
     still: bool,
     title_styled: bool,
     closing: bool,
+    /// the copper coin and the patina coin, loaded on first paint
+    marks: Option<[egui::TextureHandle; 2]>,
 }
 
 pub fn run() {
@@ -95,6 +97,7 @@ impl Farewell {
             still: !system::animations_enabled(),
             title_styled: false,
             closing: false,
+            marks: None,
         }
     }
 
@@ -417,7 +420,20 @@ impl eframe::App for Farewell {
                 };
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
-                    mark(ui.painter(), r, fade, now, self.still);
+                    let marks = self.marks.get_or_insert_with(|| {
+                        let load = |name: &str, px: Vec<u8>| {
+                            ui.ctx().load_texture(
+                                name,
+                                egui::ColorImage::from_rgba_unmultiplied([96, 96], &px),
+                                Default::default(),
+                            )
+                        };
+                        [
+                            load("mark-awake", crate::art::render_icon(96)),
+                            load("mark-resting", crate::art::resting_96()),
+                        ]
+                    });
+                    mark(ui.painter(), r, marks, fade, now, self.still);
                     ui.add_space(18.0);
                     let (title, sub) = match self.phase {
                         Phase::Ask => (
@@ -600,35 +616,26 @@ fn note(ui: &mut Ui, text: &str, color: Color32) {
         });
 }
 
-/// Rustle's mark, drawn live. `fade` 0..1: the copper tile cools to graphite and the three
-/// bars settle shorter one by one, like apps going to rest for the last time.
-fn mark(p: &egui::Painter, r: Rect, fade: f32, now: f64, still: bool) {
-    let grey = Color32::from_rgb(0x4A, 0x44, 0x4C);
-    // a slow breath while waiting for an answer
+/// Rustle's mark. `fade` 0..1: the copper coin greens with patina, Rustle going to rest
+/// for the last time.
+fn mark(
+    p: &egui::Painter,
+    r: Rect,
+    marks: &[egui::TextureHandle; 2],
+    fade: f32,
+    now: f64,
+    still: bool,
+) {
+    // a slow breath of patina while waiting for an answer
     let breath = if still || fade > 0.0 {
         0.0
     } else {
-        ((now * 1.2).sin() as f32 * 0.5 + 0.5) * 0.06
+        ((now * 1.2).sin() as f32 * 0.5 + 0.5) * 0.12
     };
-    let tile = mix(ACCENT, grey, (fade + breath).clamp(0.0, 1.0));
-    p.rect_filled(r, CornerRadius::same((r.width() * 0.26) as u8), tile);
-    let ink = Color32::from_rgb(0x1C, 0x1A, 0x1E);
-    let s = r.width();
-    let bars = [(0.76, 0.27), (0.64, 0.45), (0.52, 0.63)];
-    for (i, (x1, y0)) in bars.iter().enumerate() {
-        // each bar settles in its own third of the fade
-        let k = ((fade * 3.0) - i as f32).clamp(0.0, 1.0);
-        let k = ease_out(k);
-        let x0 = 0.24;
-        let end = x1 - (x1 - x0 - 0.10) * k;
-        let min = pos2(r.left() + s * x0, r.top() + s * y0);
-        let max = pos2(r.left() + s * end, r.top() + s * (y0 + 0.10));
-        p.rect_filled(
-            Rect::from_min_max(min, max),
-            CornerRadius::same((s * 0.05) as u8),
-            ink,
-        );
-    }
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let green = ease_out((fade + breath).clamp(0.0, 1.0));
+    p.image(marks[0].id(), r, uv, Color32::WHITE);
+    p.image(marks[1].id(), r, uv, Color32::WHITE.gamma_multiply(green));
 }
 
 #[cfg(test)]

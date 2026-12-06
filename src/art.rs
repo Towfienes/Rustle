@@ -1,75 +1,107 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
-// Rustle's mark: three stacked bars on a copper tile (amber in game mode), drawn in code
-// so the tray, the window and the .exe icon (via build.rs, which `include!`s this file)
-// all match. Keep it free of crate imports: build.rs compiles it on its own.
+//! Rustle's mark: a copper coin stamped with a leaf that holds a sleeping moon. It greens
+//! with patina while apps rest and turns amber in game mode. Drawn in `assets/logo` (SVG,
+//! `gen.py`) and rendered there by `render.ps1` to raw RGBA, embedded here; build.rs packs
+//! the PNGs into the .exe icon. Up to 24 px the flat version is used.
 
-/// The everyday mark: copper tile.
+/// What the tray shows: the same coin, only its metal changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Awake,
+    Resting,
+    Game,
+}
+
+macro_rules! rgba {
+    ($name:literal) => {
+        include_bytes!(concat!("../assets/logo/rgba/", $name, ".rgba"))
+    };
+}
+
+/// Tray sizes: the small-icon size at 100, 125, 150 and 200 % scaling.
+const TRAY_SIZES: [u32; 4] = [16, 20, 24, 32];
+
+fn tray_pixels(look: Look) -> [&'static [u8]; 4] {
+    match look {
+        Look::Awake => [
+            rgba!("awake-16"),
+            rgba!("awake-20"),
+            rgba!("awake-24"),
+            rgba!("awake-32"),
+        ],
+        Look::Resting => [
+            rgba!("resting-16"),
+            rgba!("resting-20"),
+            rgba!("resting-24"),
+            rgba!("resting-32"),
+        ],
+        Look::Game => [
+            rgba!("game-16"),
+            rgba!("game-20"),
+            rgba!("game-24"),
+            rgba!("game-32"),
+        ],
+    }
+}
+
+/// The tray mark for a small-icon size `want`: the nearest rendered size at or above it
+/// (Windows scales it the rest of the way), with its edge length.
+pub fn tray_mark(look: Look, want: u32) -> (&'static [u8], u32) {
+    let i = TRAY_SIZES
+        .iter()
+        .position(|&s| s >= want)
+        .unwrap_or(TRAY_SIZES.len() - 1);
+    (tray_pixels(look)[i], TRAY_SIZES[i])
+}
+
+/// The everyday coin, RGBA with straight alpha: 64 px for window icons, 96 px for the sidebar.
 pub fn render_icon(size: u32) -> Vec<u8> {
-    render_mark(size, false)
+    match size {
+        64 => rgba!("awake-64").to_vec(),
+        _ => rgba!("awake-96").to_vec(),
+    }
 }
 
-/// RGBA pixels, row-major, top row first. `game` swaps copper for amber.
-pub fn render_mark(size: u32, game: bool) -> Vec<u8> {
-    const SS: u32 = 4; // supersampling per axis
-    let mut px = vec![0u8; (size * size * 4) as usize];
-    let s = size as f32;
-    for y in 0..size {
-        for x in 0..size {
-            let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-            for sy in 0..SS {
-                for sx in 0..SS {
-                    let u = (x as f32 + (sx as f32 + 0.5) / SS as f32) / s;
-                    let v = (y as f32 + (sy as f32 + 0.5) / SS as f32) / s;
-                    let (cr, cg, cb, ca) = shade(u, v, game);
-                    r += cr * ca;
-                    g += cg * ca;
-                    b += cb * ca;
-                    a += ca;
-                }
+/// The patina coin at 96 px: the farewell window fades into it.
+pub fn resting_96() -> Vec<u8> {
+    rgba!("resting-96").to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_embedded_mark_is_square_rgba_of_its_size() {
+        for look in [Look::Awake, Look::Resting, Look::Game] {
+            for (px, s) in tray_pixels(look).iter().zip(TRAY_SIZES) {
+                assert_eq!(px.len(), (s * s * 4) as usize, "{look:?} {s}");
+                assert!(px.chunks(4).any(|p| p[3] == 255), "{look:?} {s} is drawn");
+                assert_eq!(px[3], 0, "{look:?} {s}: corners stay transparent");
             }
-            let n = (SS * SS) as f32;
-            let i = ((y * size + x) * 4) as usize;
-            if a > 0.0 {
-                px[i] = (r / a * 255.0).round() as u8;
-                px[i + 1] = (g / a * 255.0).round() as u8;
-                px[i + 2] = (b / a * 255.0).round() as u8;
-            }
-            px[i + 3] = (a / n * 255.0).round() as u8;
         }
+        assert_eq!(render_icon(64).len(), 64 * 64 * 4);
+        assert_eq!(render_icon(96).len(), 96 * 96 * 4);
+        assert_eq!(resting_96().len(), 96 * 96 * 4);
     }
-    px
-}
 
-fn inside_rounded_rect(u: f32, v: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> bool {
-    if u < x0 || u > x1 || v < y0 || v > y1 {
-        return false;
+    #[test]
+    fn tray_picks_the_nearest_size_at_or_above() {
+        assert_eq!(tray_mark(Look::Awake, 16).1, 16);
+        assert_eq!(tray_mark(Look::Awake, 18).1, 20);
+        assert_eq!(tray_mark(Look::Game, 24).1, 24);
+        assert_eq!(
+            tray_mark(Look::Resting, 40).1,
+            32,
+            "largest when bigger is asked"
+        );
     }
-    // a pill's two clamp bounds can cross by a rounding error
-    let span = |a: f32, b: f32, t: f32| if a < b { t.clamp(a, b) } else { (a + b) / 2.0 };
-    let cx = span(x0 + r, x1 - r, u);
-    let cy = span(y0 + r, y1 - r, v);
-    (u - cx).powi(2) + (v - cy).powi(2) <= r * r
-}
 
-/// Colour at a point in unit space, straight alpha.
-fn shade(u: f32, v: f32, game: bool) -> (f32, f32, f32, f32) {
-    if !inside_rounded_rect(u, v, 0.0, 0.0, 1.0, 1.0, 0.26) {
-        return (0.0, 0.0, 0.0, 0.0);
-    }
-    // three bars, shorter as they go down: apps settling to rest
-    let bars = [(0.24, 0.76, 0.27), (0.24, 0.64, 0.45), (0.24, 0.52, 0.63)];
-    let h = 0.10;
-    for (x0, x1, y0) in bars {
-        if inside_rounded_rect(u, v, x0, y0, x1, y0 + h, h / 2.0) {
-            // graphite ink
-            return (0.110, 0.102, 0.118, 1.0);
-        }
-    }
-    let t = v * 0.08; // a touch deeper at the bottom
-    if game {
-        (0.922 - t, 0.729 - t, 0.416 - t, 1.0) // amber #EBBA6A
-    } else {
-        (0.898 - t, 0.541 - t, 0.376 - t, 1.0) // copper #E58A60
+    #[test]
+    fn the_three_looks_differ() {
+        let a = tray_mark(Look::Awake, 32).0;
+        assert_ne!(a, tray_mark(Look::Resting, 32).0);
+        assert_ne!(a, tray_mark(Look::Game, 32).0);
     }
 }

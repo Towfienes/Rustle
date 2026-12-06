@@ -3,6 +3,7 @@
 //! Notification-area icon for the watcher: a hidden window, a right-click menu
 //! and balloon notifications. Plain Win32, so the watcher costs a few MB.
 use super::ffi::*;
+use crate::art::Look;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
@@ -32,7 +33,7 @@ pub struct Tray {
     hwnd: HWND,
     icon: HICON,
     tip: String,
-    game: bool,
+    look: Look,
 }
 
 fn push(e: TrayEvent) {
@@ -122,12 +123,13 @@ pub fn icon_from_rgba(rgba: &[u8], size: u32) -> HICON {
     }
 }
 
-fn mark(game: bool) -> HICON {
-    let size = unsafe {
+fn mark(look: Look) -> HICON {
+    let want = unsafe {
         GetSystemMetrics(49 /* SM_CXSMICON */)
     }
     .max(16) as u32;
-    icon_from_rgba(&crate::art::render_mark(size, game), size)
+    let (px, size) = crate::art::tray_mark(look, want);
+    icon_from_rgba(px, size)
 }
 
 impl Tray {
@@ -170,12 +172,12 @@ impl Tray {
             TASKBAR_CREATED.with(|t| {
                 *t.borrow_mut() = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())
             });
-            let icon = mark(false);
+            let icon = mark(Look::Awake);
             let tray = Tray {
                 hwnd,
                 icon,
                 tip: tip.to_owned(),
-                game: false,
+                look: Look::Awake,
             };
             tray.add();
             Some(tray)
@@ -199,15 +201,15 @@ impl Tray {
         unsafe { Shell_NotifyIconW(NIM_ADD, &d) };
     }
 
-    /// Amber mark in game mode, copper otherwise.
-    pub fn set_game(&mut self, game: bool) {
-        GAME_ON.with(|g| *g.borrow_mut() = game);
-        if game == self.game {
+    /// Copper coin, green with patina while apps rest, amber in game mode.
+    pub fn set_look(&mut self, look: Look) {
+        GAME_ON.with(|g| *g.borrow_mut() = look == Look::Game);
+        if look == self.look {
             return;
         }
-        self.game = game;
+        self.look = look;
         let old = self.icon;
-        self.icon = mark(game);
+        self.icon = mark(look);
         let mut d = self.base();
         d.uFlags = NIF_ICON;
         d.hIcon = self.icon;

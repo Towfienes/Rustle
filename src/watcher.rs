@@ -114,7 +114,11 @@ pub fn run() {
                     Mode::Game => "Game mode",
                     Mode::Everyday => "Everyday",
                 };
-                t.set_game(session.mode() == Mode::Game);
+                t.set_look(match session.mode() {
+                    Mode::Game => crate::art::Look::Game,
+                    _ if r + tr > 0 => crate::art::Look::Resting,
+                    _ => crate::art::Look::Awake,
+                });
                 t.set_tip(&format!("Rustle: {mode}\n{w} working, {} resting", r + tr));
             }
         }
