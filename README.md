@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.png" width="96" height="96" alt="Rustle logo: three stacked bars on a copper tile">
+  <img src="docs/logo.png" width="96" height="96" alt="Rustle logo: a copper coin stamped with a leaf holding a sleeping moon">
 </p>
 
 <h1 align="center">Rustle</h1>
@@ -150,7 +150,7 @@ removing anything.
 src/
   main.rs          roles, elevation, scheduled-task hand-off
   config.rs        settings and whitelists (TOML)
-  art.rs           the mark, drawn in code (also used by build.rs for the .ico)
+  art.rs           the mark: embedded renders of assets/logo (build.rs packs the .ico)
   watcher.rs       background process: tray, tick loop, commands, stop event
   debloat.rs       scan, apply and undo
   engine/

@@ -94,8 +94,11 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 - No network code. No telemetry.
 - Named Lullaram before 0.1.0; `config::data_dir` moves `%APPDATA%\Lullaram` to `Rustle` once.
 - Brand "Patina" (Figma page "Rustle v2"): graphite surfaces, copper = working/primary, verdigris =
-  resting, amber = game, Inter embedded (OFL). Mark: three bars on a copper tile (amber in game mode),
-  drawn in `src/art.rs`. README is English only; "Made by Lamng" appears in the README footer.
+  resting, amber = game, Inter embedded (OFL). Mark: a copper coin stamped with a leaf holding a sleeping
+  moon (picks 1+2 from Claude Design). Tray: copper, patina green while apps rest, amber in game
+  mode; the farewell fades copper into patina. Source in `assets/logo` (`gen.py` writes SVGs,
+  `render.ps1` renders them with headless Chrome to `png/` for the .ico and raw `rgba/` that
+  `src/art.rs` embeds). Up to 24 px the flat version is used. Re-render and commit after an edit. README is English only; "Made by Lamng" appears in the README footer.
 
 ## Dev tricks
 - `RUSTLE_NO_ELEVATE=1` opens the window (or `--watch`) without admin;
