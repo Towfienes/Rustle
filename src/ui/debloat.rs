@@ -184,52 +184,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 let remove: Vec<String> = app.debloat.remove.iter().cloned().collect();
                 app.debloat_busy = true;
                 app.spawn(&ctx, move || {
-                    let before = debloat::vitals();
-                    let point = crate::sys::system::restore_point("Rustle debloat");
-                    let mut b = Backup::load();
-                    let mut failed: Vec<String> = Vec::new();
-                    let (mut done_off, mut done_on) = (Vec::new(), Vec::new());
-                    for item in &off {
-                        match debloat::optimize(item, &mut b) {
-                            Ok(()) => done_off.push(item.id.clone()),
-                            Err(_) => failed.push(item.title.clone()),
-                        }
-                    }
-                    for item in &on {
-                        match debloat::revert(item, &mut b) {
-                            Ok(()) => done_on.push(item.id.clone()),
-                            Err(_) => failed.push(item.title.clone()),
-                        }
-                    }
-                    if !done_off.is_empty() || !done_on.is_empty() {
-                        let after = debloat::vitals();
-                        let broke = debloat::problems(&before, &after);
-                        b.record_apply(debloat::ApplyRecord {
-                            at: before.at,
-                            off: done_off,
-                            on: done_on,
-                            before,
-                            after: Some(after),
-                            after_boot: None,
-                        });
-                        if !broke.is_empty() {
-                            failed.push(format!("check: {}", broke.join("; ")));
-                        }
-                    }
-                    b.save();
-                    let tweaks_ok = off.len() + on.len() - failed.len();
-                    let removed = remove.iter().filter(|p| appx::remove(p)).count();
-                    if removed < remove.len() {
-                        failed.push(format!("{} app(s)", remove.len() - removed));
-                    }
-                    let done = tweaks_ok + removed;
-                    let mut note = format!("Done: {done} change{}.", if done == 1 { "" } else { "s" });
-                    if !point {
-                        note.push_str(" No restore point (Windows allows one a day, or it is off); every switch still has its own undo.");
-                    }
-                    if !failed.is_empty() {
-                        note.push_str(&format!(" Windows refused: {}.", failed.join(", ")));
-                    }
+                    let note = apply_changes(&off, &on, &remove);
                     Msg::DebloatChanged(Some(note))
                 });
             }
@@ -259,9 +214,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
             ui.add_space(8.0);
             let undo_n = app.backup.changes.len();
-            if button(ui, &format!("Undo all ({undo_n})"), Tone::Quiet, !busy && undo_n > 0)
-                .on_hover_text("Put back every switch Rustle has changed, startup apps included")
-                .clicked()
+            if button(
+                ui,
+                &format!("Undo all ({undo_n})"),
+                Tone::Quiet,
+                !busy && undo_n > 0,
+            )
+            .on_hover_text("Put back every switch Rustle has changed, startup apps included")
+            .clicked()
             {
                 app.debloat_busy = true;
                 app.spawn(&ctx, || {
@@ -783,4 +743,56 @@ fn before_after(ui: &mut Ui, last: &debloat::ApplyRecord) {
             .color(FAINT),
         );
     });
+}
+
+/// One Debloat Apply: a restore point, the switches, Store apps, measured before and after and
+/// recorded so it can be undone on its own. Returns the line to show. Also used by the welcome.
+pub fn apply_changes(off: &[Item], on: &[Item], remove: &[String]) -> String {
+    let before = debloat::vitals();
+    let point = crate::sys::system::restore_point("Rustle debloat");
+    let mut b = Backup::load();
+    let mut failed: Vec<String> = Vec::new();
+    let (mut done_off, mut done_on) = (Vec::new(), Vec::new());
+    for item in off {
+        match debloat::optimize(item, &mut b) {
+            Ok(()) => done_off.push(item.id.clone()),
+            Err(_) => failed.push(item.title.clone()),
+        }
+    }
+    for item in on {
+        match debloat::revert(item, &mut b) {
+            Ok(()) => done_on.push(item.id.clone()),
+            Err(_) => failed.push(item.title.clone()),
+        }
+    }
+    if !done_off.is_empty() || !done_on.is_empty() {
+        let after = debloat::vitals();
+        let broke = debloat::problems(&before, &after);
+        b.record_apply(debloat::ApplyRecord {
+            at: before.at,
+            off: done_off,
+            on: done_on,
+            before,
+            after: Some(after),
+            after_boot: None,
+        });
+        if !broke.is_empty() {
+            failed.push(format!("check: {}", broke.join("; ")));
+        }
+    }
+    b.save();
+    let tweaks_ok = off.len() + on.len() - failed.len();
+    let removed = remove.iter().filter(|p| appx::remove(p)).count();
+    if removed < remove.len() {
+        failed.push(format!("{} app(s)", remove.len() - removed));
+    }
+    let done = tweaks_ok + removed;
+    let mut note = format!("Done: {done} change{}.", if done == 1 { "" } else { "s" });
+    if !point {
+        note.push_str(" No restore point (Windows allows one a day, or it is off); every switch still has its own undo.");
+    }
+    if !failed.is_empty() {
+        note.push_str(&format!(" Windows refused: {}.", failed.join(", ")));
+    }
+    note
 }

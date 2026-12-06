@@ -87,10 +87,16 @@ or it starts working again, everything returns to normal in about a second.
 
 1. Download `Rustle.exe` from the [latest release](https://github.com/Towfienes/Rustle/releases/latest).
 2. Run it and accept the Windows prompt once.
+3. On the **Tune this PC** page, press **Tune this PC**.
 
 That is all. Rustle installs itself to `%LOCALAPPDATA%\Programs\Rustle\`, adds itself to the Start
 menu and to Windows' **Installed apps**, and starts with Windows from then on. Running a newer
 download later updates it in place.
+
+Resting and game mode are on from the start, set for the PC's RAM (16 GB or less rests Deep every
+day). **Tune this PC** adds, ticked, what changes Windows itself: the Recommended Debloat preset
+(a restore point first, every switch undoable) and the safe junk clean. Skip it and both stay in the
+sidebar.
 
 The executable is not code-signed, so Windows SmartScreen may warn on first launch.
 Choose **More info → Run anyway**, or build it yourself.
@@ -114,9 +120,9 @@ sits around 0.5 to 8 ms/s with an occasional redraw spike; one that is thinking 
 
 ## Screenshots
 
-| Memory | Disk |
+| Memory | First run |
 | --- | --- |
-| <img src="docs/screenshot-memory.png" alt="Memory page: a RAM bar with the floor marked, apps awake on one shelf and resting apps on the shelf below"> | <img src="docs/screenshot-disk.png" alt="Disk page: the C drive as blocks sized by space, free space wrapped around them"> |
+| <img src="docs/screenshot-memory.png" alt="Memory page: a RAM bar with the floor marked, apps awake on one shelf and resting apps on the shelf below"> | <img src="docs/screenshot-welcome.png" alt="Tune this PC: what Rustle already set for this PC, then Debloat, junk clean and tab sleep, one button"> |
 
 ## Build from source
 

@@ -79,7 +79,11 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   Debloat undo only if ticked (off by default), tasks, `%APPDATA%\Rustle`, entry and shortcuts,
   then a `cmd` deletes Rustle's two exe files and the folder if empty once the window closes.
 - New-install defaults are generic (updaters, helpers, background downloaders); saved configs keep
-  their lists. No MAX boost. The window reloads config.toml when its mtime changes, so an edit
+  their lists. A new install fits the RAM (`Config::fit_to_ram`: 16 GB or less rests Deep every day,
+  floor ~30% of RAM, 2-8 GB) and opens on "Tune this PC" (`ui/welcome.rs`, once, `welcomed`):
+  Recommended Debloat (same `apply_changes` as the Debloat page) and Safe clean ticked, tab sleep
+  not (browsers show "Managed by your organization"). Configs from before v3 count as welcomed.
+  Goal (user, 2026-12-06): someone who downloads Rustle ends up tuned like the author's PC. No MAX boost. The window reloads config.toml when its mtime changes, so an edit
   made elsewhere is not overwritten by the next Settings change.
 - Optimize RAM trims only processes that are idle: two CPU readings 1 s apart, over
   `ram::BUSY_MS_PER_SEC` (10 ms/s) is working and left alone. Two minutes later `check_regrow`

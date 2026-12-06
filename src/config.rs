@@ -132,6 +132,9 @@ pub struct Config {
     pub skip_uac: bool,
     /// Start the watcher at sign-in.
     pub start_with_windows: bool,
+    /// The first-run "Tune this PC" page was shown (saved configs from before it count as done).
+    #[serde(default)]
+    pub welcomed: bool,
 }
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -139,7 +142,7 @@ fn strings(v: &[&str]) -> Vec<String> {
 }
 
 /// The format `Config::default` writes.
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 
 /// Paused while gaming: what game boosters pause, minus the ones games or sign-in need
 /// (wlidsvc for Xbox/Game Pass sign-in, NgcSvc for the PIN, VaultSvc for saved logins).
@@ -274,6 +277,7 @@ impl Default for Config {
             ]),
             skip_uac: true,
             start_with_windows: true,
+            welcomed: false,
         }
     }
 }
@@ -289,7 +293,9 @@ impl Config {
                 c
             }
             Err(_) => {
-                let c = Config::default();
+                // a new install: rest as hard as this PC's RAM calls for
+                let mut c = Config::default();
+                c.fit_to_ram(crate::sys::memory::info().total_gb);
                 let _ = c.save();
                 c
             }
@@ -311,8 +317,26 @@ impl Config {
                 self.close_apps.push(u.to_string());
             }
         }
+        // v3: the welcome page is for new installs, not for people already using Rustle
+        if self.version < 3 {
+            self.welcomed = true;
+        }
         self.version = CONFIG_VERSION;
         true
+    }
+
+    /// New-install defaults for this PC: with 16 GB or less, rest Deep every day (as on the PC
+    /// Rustle was tuned on, 15 GB); the free-RAM floor is about 30% of RAM, 2-8 GB.
+    pub fn fit_to_ram(&mut self, total_gb: f64) {
+        if total_gb <= 0.0 {
+            return;
+        }
+        self.free_ram_floor_gb = (total_gb * 0.3).round().clamp(2.0, 8.0);
+        self.everyday_level = if total_gb <= 16.5 {
+            RestLevel::Deep
+        } else {
+            RestLevel::Balanced
+        };
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -340,6 +364,33 @@ pub fn any_matches(patterns: &[String], name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_installs_fit_the_ram() {
+        let at = |gb: f64| {
+            let mut c = Config::default();
+            c.fit_to_ram(gb);
+            (c.free_ram_floor_gb, c.everyday_level)
+        };
+        assert_eq!(at(7.8), (2.0, RestLevel::Deep));
+        assert_eq!(at(15.7), (5.0, RestLevel::Deep));
+        assert_eq!(at(31.8), (8.0, RestLevel::Balanced));
+        assert_eq!(
+            at(0.0),
+            (3.0, RestLevel::Balanced),
+            "unknown RAM keeps the defaults"
+        );
+    }
+
+    #[test]
+    fn only_new_installs_are_welcomed() {
+        assert!(!Config::default().welcomed);
+        let mut old: Config = toml::from_str("version = 2").unwrap();
+        assert!(
+            old.upgrade() && old.welcomed,
+            "someone already using Rustle skips it"
+        );
+    }
 
     #[test]
     fn an_old_config_is_upgraded_once_and_keeps_its_edits() {

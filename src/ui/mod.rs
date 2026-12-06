@@ -14,6 +14,7 @@ mod overview;
 mod settings;
 mod startup;
 pub mod theme;
+mod welcome;
 
 use crate::config::Config;
 use crate::debloat::{Backup, Item};
@@ -43,6 +44,8 @@ pub enum Page {
     Debloat,
     Settings,
     Lists,
+    /// First run only: "Tune this PC".
+    Welcome,
 }
 
 /// Results from work done off the UI thread.
@@ -109,6 +112,7 @@ pub struct App {
     debloat_busy: bool,
     backup: Backup,
     debloat: debloat::DebloatState,
+    welcome: welcome::WelcomeState,
     // settings page
     task_installed: Option<bool>,
     title_styled: bool,
@@ -204,6 +208,8 @@ impl App {
                 "lists" => Page::Lists,
                 "debloat" => Page::Debloat,
                 "settings" => Page::Settings,
+                "welcome" => Page::Welcome,
+                _ if !cfg.welcomed => Page::Welcome,
                 _ => Page::Overview,
             },
             cfg,
@@ -246,6 +252,7 @@ impl App {
             debloat_busy: false,
             backup: Backup::load(),
             debloat: debloat::DebloatState::default(),
+            welcome: welcome::WelcomeState::default(),
             task_installed: None,
             title_styled: false,
         }
@@ -825,6 +832,7 @@ impl eframe::App for App {
                         Page::Startup => startup::show(self, ui),
                         Page::Debloat => debloat::show(self, ui),
                         Page::Settings | Page::Lists => settings::show(self, ui),
+                        Page::Welcome => welcome::show(self, ui),
                     });
             });
 
