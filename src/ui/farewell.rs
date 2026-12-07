@@ -249,7 +249,10 @@ fn clean_up(work: &Mutex<Work>, undo_tweaks: bool, ctx: &egui::Context) {
     };
     settle(work, ctx, STEP_TASKS, Done, detail);
 
-    // 5. Settings, history, scan cache, logs.
+    // 5. Settings, history, scan cache, logs. Rustle's hooks leave Claude Code's settings
+    // first, whether the switch is on or not: left behind, every hook would start a missing
+    // exe. The user's own hooks stay.
+    let _ = crate::sys::claude::sync(false);
     let mut bytes = 0;
     let mut left = Vec::new();
     for name in ["Rustle", "Lullaram"] {

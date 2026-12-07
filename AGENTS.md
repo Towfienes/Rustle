@@ -54,6 +54,17 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   is never suggested but may be switched by hand. Learned when the "helper" heuristic took GHelper.
 - Debloat presets (WinUtil-based) only add switches and never touch startup apps or services;
   Apply makes a restore point first (Windows allows one a day; failure is reported, not fatal).
+- Claude Code hooks (`engine::hooks`, `sys::claude`; Settings switch `claude_hooks`, off by default,
+  agreed in #2): Rustle adds async, shell-less entries (`Rustle.exe --agent-event`) for
+  UserPromptSubmit, Stop, SubagentStart/Stop, Notification `idle_prompt` and SessionEnd to
+  `~/.claude/settings.json` (or `%CLAUDE_CONFIG_DIR%`), backing the file up to
+  `claude-settings-backup.json` first; only entries whose exe is Rustle.exe with that one argument are
+  ever touched, so off (and uninstall, always) gives the user's file back byte for byte (keys keep
+  their order: serde_json `preserve_order`). The hook finds its agent as the nearest agent-named
+  ancestor (a `claude -p` under another claude is its own session). With hooks, an agent is frozen
+  only after `idle_prompt` with the last Stop's `background_tasks` and `session_crons` empty; a turn
+  or subagent counts as working (15 min without word: CPU again); hooks silent 6 h, or no hooks:
+  CPU decides as before. Verified end to end with Claude Code 2.1.337 (`claude -p` in a temp project).
 - Resting agents sleep: their root process is suspended, only when its console host is known
   (recorded in session.json first). While any agent sleeps the watcher polls that console's CPU
   cycles every 0.5 s and thaws the agent on typing: one burst over 1 M cycles, or work in two

@@ -117,6 +117,9 @@ pub struct Config {
     /// When a game starts, unload the local AI models Ollama holds in VRAM (it loads them
     /// again on the next request).
     pub unload_local_ai: bool,
+    /// Read Claude Code's own state through hooks Rustle adds to ~/.claude/settings.json
+    /// (backed up first; off by default, the user switches it on).
+    pub claude_hooks: bool,
     /// Game mode ends after every game has been gone this long.
     pub game_gone_prompt_secs: u64,
     /// Turn game mode on by itself when a game starts.
@@ -265,6 +268,7 @@ impl Default for Config {
             close_idle_language_servers: true,
             trim_background_on_start: true,
             unload_local_ai: true,
+            claude_hooks: false,
             game_gone_prompt_secs: 120,
             game_mode_auto: true,
             everyday_level: RestLevel::Balanced,
