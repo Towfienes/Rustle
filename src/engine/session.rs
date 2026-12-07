@@ -135,6 +135,8 @@ pub struct Session {
     /// Agents asleep, and the console that wakes each one when it gets input.
     consoles: HashMap<UnitKey, Console>,
     last_optimize: Option<Instant>,
+    /// Seconds before the next under-the-floor pass in game (`ram::pressure_wait`).
+    pressure_wait: u64,
     optimized: Option<Optimized>,
     /// Which apps took their memory back after earlier Optimize RAM passes.
     regrow: super::ram::Regrow,
@@ -225,6 +227,7 @@ impl Session {
             mhz: system::cpu_mhz(),
             consoles: HashMap::new(),
             last_optimize: None,
+            pressure_wait: super::ram::PRESSURE_EVERY_SECS,
             optimized: None,
             regrow: super::ram::Regrow::default(),
             regrow_check: None,
@@ -290,6 +293,8 @@ impl Session {
             started: unix_now(),
             freed_mb: 0.0,
         });
+        // a new game starts with passes every 2 minutes again
+        self.pressure_wait = super::ram::PRESSURE_EVERY_SECS;
         self.brain.level = self.cfg.game_level;
         self.note(format!(
             "Game mode on for {name}. Free RAM {:.1} GB.",
@@ -643,18 +648,28 @@ impl Session {
         });
     }
 
-    /// In game, when free RAM falls under the floor again: optimize, at most every 2 minutes.
+    /// In game, when free RAM falls under the floor again: optimize, at most every 2 minutes,
+    /// less often while passes give little back (`ram::pressure_wait`).
     fn optimize_under_pressure(&mut self) {
         if self.game.is_none() || memory::info().free_gb >= self.cfg.free_ram_floor_gb {
             return;
         }
-        if self
-            .last_optimize
-            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(120))
-        {
+        let wait = std::time::Duration::from_secs(self.pressure_wait);
+        if self.last_optimize.is_some_and(|t| t.elapsed() < wait) {
             return;
         }
         self.optimize_ram();
+        let freed = self
+            .optimized
+            .as_ref()
+            .map_or(0.0, |o| (o.after_gb - o.before_gb).max(0.0));
+        self.pressure_wait = super::ram::pressure_wait(self.pressure_wait, freed);
+        if self.pressure_wait > super::ram::PRESSURE_EVERY_SECS {
+            self.note(format!(
+                "Free RAM stays under the floor with the game running; next try in {} min",
+                self.pressure_wait / 60
+            ));
+        }
     }
 
     /// Game mode off: services, power plan and closed apps come back; resting apps keep resting.

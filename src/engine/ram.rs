@@ -49,6 +49,28 @@ pub const REGROW_SKIP: f64 = 0.5;
 /// ...and is left out of Optimize RAM for this long.
 pub const REGROW_FORGET_SECS: u64 = 30 * 60;
 
+/// In game, under the floor: seconds between Optimize RAM passes while they are worth it.
+pub const PRESSURE_EVERY_SECS: u64 = 120;
+/// The longest wait when passes keep giving little back.
+pub const PRESSURE_MAX_SECS: u64 = 16 * 60;
+/// A pass that frees less than this (GB) is not worth its stalls: trimming, the second of CPU
+/// sampling and flushing the modified list to the page file, all in the middle of a game.
+pub const PRESSURE_WORTH_GB: f64 = 0.2;
+
+/// How long to wait before the next under-the-floor pass, given the wait before the last one
+/// and what that pass freed. A game that holds most of the RAM keeps free memory under the
+/// floor however often Rustle trims; passes then double their wait, up to 16 minutes, and go
+/// back to every 2 minutes as soon as one frees a worthwhile amount again.
+pub fn pressure_wait(prev_wait_secs: u64, freed_gb: f64) -> u64 {
+    if freed_gb >= PRESSURE_WORTH_GB {
+        PRESSURE_EVERY_SECS
+    } else {
+        prev_wait_secs
+            .saturating_mul(2)
+            .clamp(PRESSURE_EVERY_SECS * 2, PRESSURE_MAX_SECS)
+    }
+}
+
 /// What came back after earlier trims, by process name: memory that returns within minutes
 /// was in use, so trimming that app again is wasted work, as Process Lasso's SmartTrim also
 /// concludes (it only trims large background processes, and only under memory pressure).
@@ -194,6 +216,24 @@ fn verb_base(verb: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passes_that_free_little_back_off_up_to_16_minutes() {
+        // the screenshot case: 15 GB PC, floor 9 GB, the game holds 8.7 GB
+        let mut wait = PRESSURE_EVERY_SECS;
+        let mut waits = Vec::new();
+        for _ in 0..5 {
+            wait = pressure_wait(wait, 0.05);
+            waits.push(wait);
+        }
+        assert_eq!(waits, vec![240, 480, 960, 960, 960]);
+    }
+
+    #[test]
+    fn a_worthwhile_pass_goes_back_to_every_2_minutes() {
+        assert_eq!(pressure_wait(960, 0.8), PRESSURE_EVERY_SECS);
+        assert_eq!(pressure_wait(120, PRESSURE_WORTH_GB), PRESSURE_EVERY_SECS);
+    }
 
     #[test]
     fn an_app_that_takes_its_memory_back_is_left_alone_for_a_while() {
