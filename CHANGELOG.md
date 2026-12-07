@@ -3,6 +3,23 @@
 Rustle is in **beta**: it has been used daily on one Windows 11 PC. Reports from other PCs are
 welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/choose).
 
+## 0.7.2 (2026-12-07)
+
+With fixes and a feature from bminhnemhoi, Rustle's first outside contributor.
+
+- **Honest memory numbers.** "Freed today" added up every trim, so the same memory trimmed again
+  and again showed 29.5 GB on a 15 GB laptop. The Memory page now shows what idle apps are held
+  back from right now, which can never be more than your RAM; history keeps each day's high, and
+  a game session reports the lowest free RAM it had (#4).
+- **Local AI hands its graphics memory to the game.** Game mode unloads the models Ollama keeps
+  in VRAM for 5 minutes after use (1.7 GB back in 70 ms on a 6 GB laptop GPU). Nothing happens
+  without Ollama; Settings can turn it off (#11).
+- Game mode starts again the services that stopping another one took down with it (#9), and in
+  game, Optimize RAM under the floor waits longer while passes give little back (#10).
+- A dev server or watcher idling under an agent no longer keeps it awake forever (#8), and an
+  MCP server is never closed as an idle language server (#7).
+- Disk refuses files inside other accounts, not only their top folder (#6).
+
 ## 0.7.1 (2026-12-07)
 
 - **The window costs far less CPU.** On this laptop the graphics driver ignored vsync, so while
