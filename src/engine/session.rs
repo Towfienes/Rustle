@@ -82,6 +82,8 @@ pub struct Session {
     /// Pids that have been the app in front; only these can start game mode by themselves.
     seen_front: HashSet<u32>,
     paths: HashMap<u32, Option<String>>,
+    /// java processes and whether their command line is Minecraft's (read once each).
+    minecraft: HashMap<u32, bool>,
     history: History,
     /// Free RAM (GB) just before a trim or purge; the next tick measures what it gave back.
     freed_baseline: Option<f64>,
@@ -176,6 +178,7 @@ impl Session {
             last_game_name: String::new(),
             seen_front: HashSet::new(),
             paths: HashMap::new(),
+            minecraft: HashMap::new(),
             history: History::load(),
             freed_baseline: None,
             log: VecDeque::new(),
@@ -1005,6 +1008,7 @@ impl Session {
         // Games: lists, launcher folders, or a long fullscreen run.
         let fs_pid = self.fullscreen.update(process::foreground_fullscreen_pid());
         self.paths.retain(|pid, _| names.contains_key(pid));
+        self.minecraft.retain(|pid, _| names.contains_key(pid));
         let mut games = Vec::new();
         for p in &procs {
             let fullscreen = fs_pid == Some(p.pid);
@@ -1014,9 +1018,14 @@ impl Session {
                 .entry(p.pid)
                 .or_insert_with(|| process::image_path(p.pid))
                 .clone();
+            let minecraft = games::is_java(&p.name)
+                && *self.minecraft.entry(p.pid).or_insert_with(|| {
+                    process::command_line(p.pid).is_some_and(|c| games::is_minecraft(&c))
+                });
             let Some(source) = games::classify(
                 &p.name,
                 path.as_deref(),
+                minecraft,
                 fullscreen,
                 &self.cfg.games,
                 &self.cfg.not_games,

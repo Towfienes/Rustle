@@ -218,7 +218,9 @@ fn kind_of(name: &str, path: Option<&str>, cfg: &Config) -> Kind {
         .workers
         .iter()
         .any(|g| g.name.to_ascii_lowercase().contains("agent") && any_matches(&g.processes, name));
-    if crate::engine::games::classify(name, path, false, &cfg.games, &cfg.not_games).is_some() {
+    if crate::engine::games::classify(name, path, false, false, &cfg.games, &cfg.not_games)
+        .is_some()
+    {
         Kind::Game
     } else if agent {
         Kind::Agent
@@ -241,6 +243,8 @@ struct Sampler {
     prev_sys: (u64, u64),
     prev_at: Instant,
     paths: HashMap<u32, Option<String>>,
+    /// java processes and whether they are Minecraft (command line read once each).
+    minecraft: HashMap<u32, bool>,
     cpu_hist: VecDeque<f32>,
     ram_hist: VecDeque<f32>,
     gpu_hist: VecDeque<f32>,
@@ -259,6 +263,7 @@ impl Sampler {
             prev_sys: system::cpu_times_total(),
             prev_at: Instant::now(),
             paths: HashMap::new(),
+            minecraft: HashMap::new(),
             cpu_hist: VecDeque::with_capacity(LIVE_POINTS),
             ram_hist: VecDeque::with_capacity(LIVE_POINTS),
             gpu_hist: VecDeque::with_capacity(LIVE_POINTS),
@@ -308,6 +313,8 @@ impl Sampler {
         let procs = process::snapshot();
         self.paths
             .retain(|pid, _| procs.iter().any(|p| p.pid == *pid));
+        self.minecraft
+            .retain(|pid, _| procs.iter().any(|p| p.pid == *pid));
         let mut next = HashMap::with_capacity(procs.len());
         let mut groups: HashMap<String, AppRow> = HashMap::new();
         let mut compressed = 0.0;
@@ -348,6 +355,14 @@ impl Sampler {
                 gpu: 0.0,
                 procs: Vec::new(),
             });
+            if crate::engine::games::is_java(&row.name)
+                && *self.minecraft.entry(p.pid).or_insert_with(|| {
+                    process::command_line(p.pid)
+                        .is_some_and(|c| crate::engine::games::is_minecraft(&c))
+                })
+            {
+                row.kind = Kind::Game;
+            }
             row.cpu += pcpu;
             row.ram_mb += ram_mb;
             row.gpu = row.gpu.max(pgpu);

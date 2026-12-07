@@ -3,9 +3,11 @@
 //! Which running process is a game, and when game mode should be on. Pure: names, paths
 //! and times come in, decisions come out.
 //!
-//! A game is found three ways, cheapest first:
+//! A game is found these ways, cheapest first:
 //! 1. the user's lists (`games` says yes, `not_games` says no, and "no" always wins),
 //! 2. its exe lives in a launcher library (Steam, Epic, Riot, Xbox, Roblox, GOG, EA, Ubisoft),
+//!    or it is Minecraft: a java process whose command line names Minecraft or its launcher
+//!    (PrismLauncher and the others start plain java.exe, and play in a normal window),
 //! 3. it has filled the screen in front for a few ticks and is not a browser, player or tool.
 use crate::config::any_matches;
 
@@ -89,10 +91,36 @@ pub fn in_library(path: &str) -> bool {
     LIBRARY_DIRS.iter().any(|d| p.contains(d))
 }
 
-/// `name` is the normalized process name (lowercase, no ".exe").
+/// Words in a java command line that mean Minecraft: the game's own `-Dminecraft.*`
+/// settings, its classes and game folder, and the launchers that start it.
+const MINECRAFT_MARKERS: &[&str] = &[
+    "minecraft",
+    "prismlauncher",
+    "multimc",
+    "polymc",
+    "atlauncher",
+    "gdlauncher",
+    "lunarclient",
+    "tlauncher",
+    "sklauncher",
+];
+
+/// Only java's command line is read, and once per process.
+pub fn is_java(name: &str) -> bool {
+    matches!(name, "java" | "javaw")
+}
+
+pub fn is_minecraft(command_line: &str) -> bool {
+    let c = command_line.to_ascii_lowercase();
+    MINECRAFT_MARKERS.iter().any(|m| c.contains(m))
+}
+
+/// `name` is the normalized process name (lowercase, no ".exe"); `minecraft` is
+/// `is_minecraft` of its command line (false for anything but java).
 pub fn classify(
     name: &str,
     path: Option<&str>,
+    minecraft: bool,
     fullscreen_long_enough: bool,
     games: &[String],
     not_games: &[String],
@@ -106,7 +134,7 @@ pub fn classify(
     if HELPERS.contains(&name) {
         return None;
     }
-    if path.is_some_and(in_library) {
+    if path.is_some_and(in_library) || minecraft {
         return Some(GameSource::Library);
     }
     if fullscreen_long_enough && !FULLSCREEN_NOT_GAMES.contains(&name) {
@@ -237,20 +265,48 @@ mod tests {
     }
 
     #[test]
+    fn minecraft_from_any_launcher_is_a_game_but_other_java_is_not() {
+        // PrismLauncher on this PC: plain javaw.exe, Minecraft's settings on the command line
+        let prism = r#"C:\Program Files\Java\bin\javaw.exe -Xmx4G -Duser.language=en -Dminecraft.api.auth.host=https://nope.invalid -Djava.library.path=C:\Users\me\AppData\Roaming\PrismLauncher\instances\x\natives org.prismlauncher.EntryPoint"#;
+        let official = r#""C:\Program Files\Minecraft\runtime\java-runtime-gamma\bin\javaw.exe" -cp C:\Users\me\AppData\Roaming\.minecraft\libraries net.minecraft.client.main.Main --gameDir C:\Users\me\AppData\Roaming\.minecraft"#;
+        let ide = r#""C:\Program Files\JetBrains\jbr\bin\java.exe" -jar idea.jar"#;
+        assert!(is_minecraft(prism) && is_minecraft(official));
+        assert!(!is_minecraft(ide));
+        assert!(is_java("javaw") && is_java("java") && !is_java("javascript"));
+        assert_eq!(
+            classify("javaw", None, true, false, &none(), &none()),
+            Some(GameSource::Library)
+        );
+        assert_eq!(classify("java", None, false, false, &none(), &none()), None);
+        assert_eq!(
+            classify("javaw", None, true, false, &none(), &["javaw".into()]),
+            None,
+            "the user's no still wins"
+        );
+    }
+
+    #[test]
     fn library_paths_are_games_and_launchers_are_not() {
         let steam = r"D:\SteamLibrary\steamapps\common\Hades\Hades.exe";
         assert_eq!(
-            classify("hades", Some(steam), false, &none(), &none()),
+            classify("hades", Some(steam), false, false, &none(), &none()),
             Some(GameSource::Library)
         );
         let launcher = r"C:\Program Files (x86)\Steam\steam.exe";
         assert_eq!(
-            classify("steam", Some(launcher), false, &none(), &none()),
+            classify("steam", Some(launcher), false, false, &none(), &none()),
             None
         );
         let helper = r"C:\Riot Games\Riot Client\RiotClientServices.exe";
         assert_eq!(
-            classify("riotclientservices", Some(helper), false, &none(), &none()),
+            classify(
+                "riotclientservices",
+                Some(helper),
+                false,
+                false,
+                &none(),
+                &none()
+            ),
             None
         );
         assert!(in_library("C:/Program Files/Epic Games/Fortnite/x.exe"));
@@ -260,13 +316,13 @@ mod tests {
     fn user_lists_win_and_no_beats_yes() {
         let games = vec!["javaw".to_string()];
         assert_eq!(
-            classify("javaw", None, false, &games, &none()),
+            classify("javaw", None, false, false, &games, &none()),
             Some(GameSource::Listed)
         );
-        assert_eq!(classify("javaw", None, false, &games, &games), None);
+        assert_eq!(classify("javaw", None, false, false, &games, &games), None);
         let steam = r"E:\steamapps\common\Tool\tool.exe";
         assert_eq!(
-            classify("tool", Some(steam), true, &none(), &["tool".into()]),
+            classify("tool", Some(steam), false, true, &none(), &["tool".into()]),
             None
         );
     }
@@ -274,11 +330,17 @@ mod tests {
     #[test]
     fn fullscreen_counts_only_for_non_browsers_after_a_while() {
         assert_eq!(
-            classify("indiegame", None, true, &none(), &none()),
+            classify("indiegame", None, false, true, &none(), &none()),
             Some(GameSource::Fullscreen)
         );
-        assert_eq!(classify("chrome", None, true, &none(), &none()), None);
-        assert_eq!(classify("indiegame", None, false, &none(), &none()), None);
+        assert_eq!(
+            classify("chrome", None, false, true, &none(), &none()),
+            None
+        );
+        assert_eq!(
+            classify("indiegame", None, false, false, &none(), &none()),
+            None
+        );
 
         let mut w = FullscreenWatch::default();
         assert_eq!(w.update(Some(7)), None);
