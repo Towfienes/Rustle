@@ -56,7 +56,7 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   servers and builds under it keep running); while asleep its children's CPU never wakes it.
 - Game mode boost, learned by measuring Razer Cortex before/after on this PC: Clean RAM trims
   every process but games, `keep_in_ram` and Rustle (`Session::optimize_ram`, also the
-  Optimize RAM button and, in game, under the floor every 2 min); `GAME_SERVICES` (Cortex's list
+  Optimize RAM button and, in game, under the floor every 2 min, backing off to 16 min while passes free under 0.2 GB: `ram::pressure_wait`); `GAME_SERVICES` (Cortex's list
   minus wlidsvc, NgcSvc, VaultSvc); power plan "Rustle Game" (`system::GAME_PLAN`, no core
   parking, CPU min 100%) on AC only; Sticky Keys shortcut off. Every switch writes
   `boost.json` step by step and the window's card (`ui/boost.rs`) follows it.
