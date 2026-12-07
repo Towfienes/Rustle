@@ -34,6 +34,38 @@ const LANGUAGE_SERVER_HINTS: &[&str] = &[
 ];
 const LANGUAGE_SERVER_EXES: &[&str] = &["rust-analyzer", "gopls", "clangd", "omnisharp"];
 
+/// An MCP server's command line. Agents do not start a dead MCP server again on their own
+/// (Claude Code needs `/mcp` to reconnect), so neither it nor anything it started is closed:
+/// `mcp-language-server` matches the language-server hints, and a gopls under it is its LSP.
+fn is_mcp_command(command_line: &str) -> bool {
+    let c = command_line.to_ascii_lowercase();
+    c.contains("mcp") || c.contains("modelcontextprotocol")
+}
+
+/// Whether `pid` or one of its ancestors up to (not including) the session root is an MCP
+/// server. `parent` maps pid to parent pid; the walk stops at a root, a loop or after 32 steps.
+fn under_mcp(
+    pid: u32,
+    parent: &HashMap<u32, u32>,
+    roots: &[u32],
+    is_mcp: &dyn Fn(u32) -> bool,
+) -> bool {
+    let mut p = pid;
+    for _ in 0..32 {
+        if roots.contains(&p) {
+            return false;
+        }
+        if is_mcp(p) {
+            return true;
+        }
+        match parent.get(&p) {
+            Some(&pp) if pp != p && pp != 0 => p = pp,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Per-pid CPU bookkeeping between ticks.
 #[derive(Clone, Copy)]
 struct CpuMark {
@@ -1588,6 +1620,17 @@ fn close_language_servers(unit: &Unit, names: &HashMap<u32, &str>) -> f64 {
         .copied()
         .filter(|&p| !unit.roots.contains(&p) && is_ls(p))
         .collect();
+    // read once per rest, only when language servers may be closed
+    let mcp_now: HashSet<u32> = unit
+        .pids
+        .iter()
+        .copied()
+        .filter(|&p| process::command_line(p).is_some_and(|c| is_mcp_command(&c)))
+        .collect();
+    let hits: Vec<u32> = hits
+        .into_iter()
+        .filter(|&p| !under_mcp(p, &parent, &unit.roots, &|q| mcp_now.contains(&q)))
+        .collect();
     let mut freed = 0.0;
     for &pid in &hits {
         // the topmost match takes its whole subtree with it
@@ -1605,6 +1648,39 @@ fn close_language_servers(unit: &Unit, names: &HashMap<u32, &str>) -> f64 {
 #[cfg(test)]
 mod settle_tests {
     use super::*;
+
+    #[test]
+    fn mcp_servers_are_recognised_by_their_command_line() {
+        assert!(is_mcp_command(
+            r"node C:\npm\node_modules\mcp-language-server\dist\index.js --lsp gopls"
+        ));
+        assert!(is_mcp_command(
+            r"npx -y @modelcontextprotocol/server-filesystem C:\code"
+        ));
+        assert!(is_mcp_command("uvx serena-MCP-server"));
+        assert!(!is_mcp_command(
+            r"node C:\npm\typescript-language-server\lib\cli.mjs --stdio"
+        ));
+    }
+
+    #[test]
+    fn a_language_server_under_an_mcp_server_is_left_alone() {
+        // claude(1) -> node mcp-language-server(2) -> gopls(3); claude(1) -> tsserver(4)
+        let parent: HashMap<u32, u32> = [(1, 100), (2, 1), (3, 2), (4, 1)].into();
+        let is_mcp = |p: u32| p == 2;
+        assert!(
+            under_mcp(2, &parent, &[1], &is_mcp),
+            "the MCP server itself"
+        );
+        assert!(under_mcp(3, &parent, &[1], &is_mcp), "its LSP child");
+        assert!(
+            !under_mcp(4, &parent, &[1], &is_mcp),
+            "the agent's own tsserver"
+        );
+        // a parent loop or a missing parent ends the walk
+        let looped: HashMap<u32, u32> = [(5, 6), (6, 5)].into();
+        assert!(!under_mcp(5, &looped, &[1], &is_mcp));
+    }
 
     #[test]
     fn the_last_frame_after_freezing_is_not_typing() {
