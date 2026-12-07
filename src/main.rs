@@ -21,7 +21,10 @@ mod ui;
 mod watcher;
 
 use config::{Config, data_dir};
-use sys::ffi::{FindWindowW, MB_ICONWARNING, SW_RESTORE, SetForegroundWindow, ShowWindow, wide};
+use sys::ffi::{
+    CloseHandle, CreateMutexW, ERROR_ALREADY_EXISTS, FindWindowW, GetLastError, MB_ICONWARNING,
+    SW_RESTORE, SetForegroundWindow, ShowWindow, wide,
+};
 use sys::system;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,6 +83,36 @@ fn focus_existing_window() -> bool {
     }
 }
 
+/// Take the one-window lock for the life of this process. The window needs a second or
+/// two to show, and clicking Open again in that time used to start one more window per
+/// click, since none of them could see the others yet. A window that finds the lock taken
+/// waits for the other one to show, brings it to the front and returns false.
+fn claim_window(dev: bool) -> bool {
+    let name = if dev {
+        r"Local\Rustle.Window.Dev"
+    } else {
+        r"Local\Rustle.Window"
+    };
+    unsafe {
+        let h = CreateMutexW(std::ptr::null(), 0, wide(name).as_ptr());
+        // A lock made by an elevated window answers a plain one with "access denied".
+        if h != 0 && GetLastError() != ERROR_ALREADY_EXISTS {
+            return true; // kept open on purpose: Windows lets go when the process ends
+        }
+        if h != 0 {
+            CloseHandle(h);
+        }
+    }
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(3) {
+        if focus_existing_window() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = if args.iter().any(|a| a == "--from-task") {
@@ -136,7 +169,11 @@ fn main() {
     }
 
     match mode {
-        Mode::Window => ui::run(),
+        Mode::Window => {
+            if claim_window(no_elevate) {
+                ui::run();
+            }
+        }
         Mode::Watch => watcher::run(),
         Mode::Restore => {
             if !watcher::signal_stop() {

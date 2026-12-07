@@ -26,7 +26,15 @@ pub fn is_running() -> bool {
     }
 }
 
-fn open_window() {
+/// Clicks on the tray icon this soon after the last one start nothing new: the window
+/// from that click is still starting and shows on its own.
+const OPEN_AGAIN_AFTER: Duration = Duration::from_millis(1500);
+
+fn open_window(last: &mut Option<Instant>) {
+    if last.is_some_and(|t| t.elapsed() < OPEN_AGAIN_AFTER) {
+        return;
+    }
+    *last = Some(Instant::now());
     let _ = std::process::Command::new(system::exe_path()).spawn();
 }
 
@@ -63,6 +71,7 @@ pub fn run() {
     let _ = command::take();
 
     let mut next = Instant::now();
+    let mut opened_at = None;
     let mut why = "the stop signal (Rustle --restore)";
     'outer: loop {
         let mut wait = next.saturating_duration_since(Instant::now());
@@ -86,7 +95,7 @@ pub fn run() {
         if let Some(t) = &tray {
             for e in t.pump() {
                 match e {
-                    TrayEvent::Open | TrayEvent::BalloonClicked => open_window(),
+                    TrayEvent::Open | TrayEvent::BalloonClicked => open_window(&mut opened_at),
                     TrayEvent::Restore => {
                         why = "Quit in the tray menu";
                         break 'outer;
