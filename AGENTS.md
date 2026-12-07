@@ -39,7 +39,7 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 - Every system change is recorded first (`session.json`, `debloat-backup.json`) so restore survives crashes.
 - Deleting (Clean) follows `engine::clean` tiers: Safe (rebuildable, one click, permanent), Review
   (user's own files, never pre-ticked, Recycle Bin or a 1.5 s hold to delete forever), and a hard
-  blocklist (Windows, Program Files, ProgramData, drive roots, installed apps' AppData, cloud-only
+  blocklist (Windows, Program Files, ProgramData, drive roots, other accounts' files, installed apps' AppData, cloud-only
   files, dirty git repos). Every deletion goes to deletions.log. Apps are only removed by their own
   uninstaller (`sys/installed.rs`); Store apps by Remove-AppxPackage from a fixed list (`sys/appx.rs`).
 - Debloat never switches off what the PC needs (`debloat::NEEDED`: laptop battery/fan tools like G-Helper,
