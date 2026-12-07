@@ -46,7 +46,8 @@ or it starts working again, everything returns to normal in about a second.
   starts, or an app fills the screen for a while, Rustle frees memory from every other process,
   closes updaters and helpers, pauses nine background services (Search indexing, SysMain, the print
   spooler and others), switches to its own power plan with every CPU core awake (plugged in only),
-  turns off the Sticky Keys shortcut and gives the game High priority. A card shows each step as it
+  turns off the Sticky Keys shortcut, unloads the local AI models Ollama keeps in graphics memory
+  and gives the game High priority. A card shows each step as it
   really finishes and ends on the measured result. Two minutes after the game closes, everything comes
   back. The tray icon turns amber while it is on, and you can switch it by hand any time.
 - **Three rest levels.** *Light* lowers an idle app's priority and keeps its memory (instant to switch

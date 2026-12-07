@@ -58,7 +58,8 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   every process but games, `keep_in_ram` and Rustle (`Session::optimize_ram`, also the
   Optimize RAM button and, in game, under the floor every 2 min); `GAME_SERVICES` (Cortex's list
   minus wlidsvc, NgcSvc, VaultSvc); power plan "Rustle Game" (`system::GAME_PLAN`, no core
-  parking, CPU min 100%) on AC only; Sticky Keys shortcut off. Every switch writes
+  parking, CPU min 100%) on AC only; Sticky Keys shortcut off; Ollama models unloaded through its CLI
+  (`ollama ps` / `ollama stop`, no network code; measured 1.7 GB of VRAM back in 70 ms). Every switch writes
   `boost.json` step by step and the window's card (`ui/boost.rs`) follows it.
 - Config has a `version`; `Config::upgrade` moves old saved configs forward once, keeping edits.
 - Disk can delete ticked blocks (Recycle Bin or for good; "don't ask again" lives in Settings).

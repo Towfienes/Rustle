@@ -256,9 +256,72 @@ impl ModeCtl {
     }
 }
 
+/// A local AI model held in memory, from `ollama ps`: its name and size as Ollama prints it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadedModel {
+    pub name: String,
+    /// "1.7 GB"
+    pub size: String,
+}
+
+/// The models `ollama ps` lists. Ollama keeps a model in VRAM for 5 minutes after its last
+/// use (measured: qwen3:1.7b held 1.7 GB of a 6 GB laptop GPU); a game started in that window
+/// gets that much less. Cloud models hold nothing here and are left out.
+pub fn parse_ollama_ps(out: &str) -> Vec<LoadedModel> {
+    out.lines()
+        .filter_map(|line| {
+            let t: Vec<&str> = line.split_whitespace().collect();
+            let name = *t.first()?;
+            if name == "NAME" || name.ends_with(":cloud") || name.ends_with("-cloud") {
+                return None;
+            }
+            // NAME ID SIZE UNIT PROCESSOR...; a size of "-" means nothing local
+            let size = match (t.get(2), t.get(3)) {
+                (Some(&"-"), _) | (None, _) => return None,
+                (Some(n), Some(u)) if n.parse::<f64>().is_ok() => format!("{n} {u}"),
+                (Some(n), _) => n.to_string(),
+            };
+            Some(LoadedModel {
+                name: name.to_string(),
+                size,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_loaded_models_from_ollama_ps() {
+        // captured from Ollama 0.40.21 on Windows 11
+        let out = "NAME          ID              SIZE      PROCESSOR    CONTEXT    RUNNER      UNTIL              \n\
+                   qwen3:1.7b    8f68893c685c    1.7 GB    100% GPU     4096       llamacpp    9 minutes from now    \n\
+                   llama3.1:8b   46e0c10c039e    6.2 GB    48%/52% CPU/GPU    8192    llamacpp    4 minutes from now\n";
+        assert_eq!(
+            parse_ollama_ps(out),
+            vec![
+                LoadedModel {
+                    name: "qwen3:1.7b".into(),
+                    size: "1.7 GB".into()
+                },
+                LoadedModel {
+                    name: "llama3.1:8b".into(),
+                    size: "6.2 GB".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_loaded_or_cloud_only_is_empty() {
+        let empty = "NAME    ID    SIZE    PROCESSOR    CONTEXT    RUNNER    UNTIL \n";
+        assert!(parse_ollama_ps(empty).is_empty());
+        assert!(parse_ollama_ps("").is_empty());
+        let cloud = "NAME ID SIZE PROCESSOR UNTIL\ngemma4:31b-cloud ef09f235533c - - -\n";
+        assert!(parse_ollama_ps(cloud).is_empty());
+    }
 
     fn none() -> Vec<String> {
         vec![]

@@ -237,6 +237,25 @@ pub fn start_service(name: &str) -> bool {
     run_ok("net.exe", &["start", name]) || service_running(name)
 }
 
+// ---- local AI ----
+
+/// Models Ollama holds in memory now. Through its own CLI, so Rustle keeps no network code;
+/// empty when Ollama is not installed or its server is not running.
+pub fn ollama_loaded() -> Vec<crate::engine::games::LoadedModel> {
+    match run("ollama", &["ps"]) {
+        Some(o) if o.status.success() => {
+            crate::engine::games::parse_ollama_ps(&String::from_utf8_lossy(&o.stdout))
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Unload a model from VRAM and RAM (measured: 70 ms for 1.7 GB). Ollama loads it again by
+/// itself on the next request.
+pub fn ollama_stop(model: &str) -> bool {
+    run_ok("ollama", &["stop", model])
+}
+
 // ---- power ----
 
 pub fn active_power_plan() -> Option<String> {
@@ -444,6 +463,20 @@ mod tests {
     fn sticky_shortcut_is_switched_off_only_when_on() {
         assert_eq!(sticky_without_shortcut(0x1A | 0x4), Some(0x1A));
         assert_eq!(sticky_without_shortcut(0x1A), None);
+    }
+
+    /// Manual, needs Ollama with a model loaded (`ollama run qwen3:1.7b "ok"`):
+    /// `cargo test ollama_unloads_what_it_lists -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn ollama_unloads_what_it_lists() {
+        let models = ollama_loaded();
+        println!("loaded: {models:?}");
+        assert!(!models.is_empty(), "load a model first");
+        for m in &models {
+            assert!(ollama_stop(&m.name), "could not unload {}", m.name);
+        }
+        assert!(ollama_loaded().is_empty(), "everything unloaded");
     }
 
     #[test]

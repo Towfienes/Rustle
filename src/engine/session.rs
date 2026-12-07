@@ -248,6 +248,7 @@ impl Session {
                 "Pause services games don't need",
                 "Power plan",
                 "Sticky Keys shortcut",
+                "Free graphics memory from local AI",
                 "Clean RAM",
             ],
         );
@@ -398,13 +399,33 @@ impl Session {
             report.mark(4, StepState::Skipped, "Already off");
         }
 
-        // 5. Clean RAM: every process but the game hands its memory back; what it needs it
+        // 5. Local AI models (Ollama) hand their VRAM to the game; nothing to put back, Ollama
+        // loads a model again on its next request.
+        if self.cfg.unload_local_ai {
+            let models = system::ollama_loaded();
+            let unloaded: Vec<String> = models
+                .iter()
+                .filter(|m| system::ollama_stop(&m.name))
+                .map(|m| format!("{} ({})", m.name, m.size))
+                .collect();
+            if unloaded.is_empty() {
+                report.mark(5, StepState::Skipped, "No local AI model loaded");
+            } else {
+                items += unloaded.len();
+                self.note(format!("Unloaded local AI: {}", unloaded.join(", ")));
+                report.mark(5, StepState::Done, unloaded.join(", "));
+            }
+        } else {
+            report.mark(5, StepState::Skipped, "Off in Settings");
+        }
+
+        // 6. Clean RAM: every process but the game hands its memory back; what it needs it
         // pulls back in, the rest stays out (game boosters do exactly this).
         if self.cfg.trim_background_on_start {
             self.optimize_ram();
             match &self.optimized {
                 Some(o) => report.mark(
-                    5,
+                    6,
                     StepState::Done,
                     format!(
                         "{} apps · +{:.1} GB free",
@@ -412,10 +433,10 @@ impl Session {
                         (o.after_gb - o.before_gb).max(0.0)
                     ),
                 ),
-                None => report.mark(5, StepState::Skipped, ""),
+                None => report.mark(6, StepState::Skipped, ""),
             }
         } else {
-            report.mark(5, StepState::Skipped, "Off in Settings");
+            report.mark(6, StepState::Skipped, "Off in Settings");
         }
 
         let after = memory::info().free_gb;
