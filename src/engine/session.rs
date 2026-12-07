@@ -347,25 +347,50 @@ impl Session {
 
         // 2. Pause services, all at once (each stop can take seconds).
         let services = self.cfg.services.clone();
-        let stopped: Vec<(String, bool)> = std::thread::scope(|scope| {
+        // `net stop /y` takes the services that depend on each one down with it: note which of
+        // them were running, so they are started again too (FDResPub under fdPHost, a printer
+        // helper or Fax under Spooler, WMPNetworkSvc under WSearch)
+        let depends_on = system::service_dependencies();
+        let depends_on = &depends_on;
+        let stopped: Vec<(String, bool, Vec<String>)> = std::thread::scope(|scope| {
             let jobs: Vec<_> = services
                 .iter()
                 .map(|name| {
                     scope.spawn(move || {
-                        let ok = system::service_running(name) && system::stop_service(name);
-                        (name.clone(), ok)
+                        if !system::service_running(name) {
+                            return (name.clone(), false, Vec::new());
+                        }
+                        let along: Vec<String> = super::games::dependents_of(name, depends_on)
+                            .into_iter()
+                            .filter(|d| system::service_running(d))
+                            .collect();
+                        (name.clone(), system::stop_service(name), along)
                     })
                 })
                 .collect();
             jobs.into_iter().filter_map(|j| j.join().ok()).collect()
         });
         let mut paused = Vec::new();
-        for (name, ok) in stopped {
+        for (name, ok, along) in stopped {
             if ok {
-                if !self.file.stopped_services.contains(&name) {
-                    self.file.stopped_services.push(name.clone());
+                for s in std::iter::once(&name).chain(along.iter()) {
+                    if !self
+                        .file
+                        .stopped_services
+                        .iter()
+                        .any(|x| x.eq_ignore_ascii_case(s))
+                    {
+                        self.file.stopped_services.push(s.clone());
+                    }
                 }
-                self.note(format!("Paused service {name}"));
+                if along.is_empty() {
+                    self.note(format!("Paused service {name}"));
+                } else {
+                    self.note(format!(
+                        "Paused service {name} (and {}, which depend on it)",
+                        along.join(", ")
+                    ));
+                }
                 paused.push(name);
             }
         }
