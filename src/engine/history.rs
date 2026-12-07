@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
-//! What Rustle did, kept across restores, restarts and crashes: memory it handed back
-//! (measured as the change in system free memory), rests, trims and game sessions.
+//! What Rustle did, kept across restores, restarts and crashes: the most memory it held
+//! back from idle apps at once, rests, trims and game sessions. Never a running sum of
+//! "freed" memory: the same pages come back and get trimmed again, so a sum grew past the
+//! PC's RAM (29.5 GB "freed today" on a 15 GB laptop).
 //! Stored as %APPDATA%\Rustle\history.json, 90 days, a few KB.
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +13,10 @@ pub const KEEP_DAYS: usize = 90;
 pub struct Day {
     /// Local date, YYYY-MM-DD.
     pub date: String,
-    pub freed_mb: f64,
+    /// The most memory held back from idle apps at one moment that day (MB): what their
+    /// RAM caps kept out, so it can never be more than the PC has.
+    #[serde(default)]
+    pub peak_held_mb: f64,
     pub rests: u32,
     pub trims: u32,
     pub game_secs: u64,
@@ -22,7 +27,9 @@ pub struct GameSession {
     pub game: String,
     pub started: u64,
     pub ended: u64,
-    pub freed_mb: f64,
+    /// The lowest free RAM while the game ran (MB): what the game could still count on.
+    #[serde(default)]
+    pub min_free_mb: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -49,10 +56,14 @@ impl History {
         self.days.last_mut().expect("just pushed")
     }
 
-    pub fn add_freed(&mut self, date: &str, mb: f64) {
-        if mb > 0.0 {
-            self.day(date).freed_mb += mb;
+    /// Note how much is held back right now; true when it is a new high for the day.
+    pub fn note_held(&mut self, date: &str, mb: f64) -> bool {
+        let d = self.day(date);
+        if mb > d.peak_held_mb + 0.5 {
+            d.peak_held_mb = mb;
+            return true;
         }
+        false
     }
 
     pub fn add_rest(&mut self, date: &str) {
@@ -72,21 +83,15 @@ impl History {
         }
     }
 
-    pub fn freed_on(&self, date: &str) -> f64 {
-        self.days
-            .iter()
-            .find(|d| d.date == date)
-            .map_or(0.0, |d| d.freed_mb)
-    }
-
-    /// Totals over the last `n` recorded days (today included).
+    /// Totals over the last `n` recorded days (today included); the held-back peak is the
+    /// highest of them, not a sum.
     pub fn last_days(&self, n: usize) -> Day {
         self.days
             .iter()
             .rev()
             .take(n)
             .fold(Day::default(), |mut a, d| {
-                a.freed_mb += d.freed_mb;
+                a.peak_held_mb = a.peak_held_mb.max(d.peak_held_mb);
                 a.rests += d.rests;
                 a.trims += d.trims;
                 a.game_secs += d.game_secs;
@@ -101,15 +106,21 @@ impl History {
             return None;
         }
         let w = self.last_days(7);
-        if w.freed_mb < 1.0 && w.rests == 0 {
+        if w.rests == 0 {
             return None;
         }
         self.last_weekly = today.to_string();
-        let mut text = format!(
-            "Rustle handed back {:.1} GB of memory and rested apps {} times.",
-            w.freed_mb / 1024.0,
-            w.rests
-        );
+        let mut text = match w.rests {
+            1 => "Rustle rested apps once".to_string(),
+            n => format!("Rustle rested apps {n} times"),
+        };
+        if w.peak_held_mb >= 100.0 {
+            text.push_str(&format!(
+                " and held back up to {:.1} GB from them",
+                w.peak_held_mb / 1024.0
+            ));
+        }
+        text.push('.');
         if w.game_secs >= 60 {
             text.push_str(&format!(" You played for {} min.", w.game_secs / 60));
         }
@@ -139,10 +150,14 @@ mod tests {
     #[test]
     fn totals_add_up_per_day_and_over_a_week() {
         let mut h = History::default();
-        h.add_freed("2026-12-04", 500.0);
-        h.add_freed("2026-12-05", 300.0);
-        h.add_freed("2026-12-05", 200.0);
-        h.add_freed("2026-12-05", -50.0); // a negative change is not "freed"
+        assert!(h.note_held("2026-12-04", 500.0));
+        assert!(h.note_held("2026-12-05", 300.0));
+        assert!(h.note_held("2026-12-05", 700.0), "a new high");
+        assert!(!h.note_held("2026-12-05", 200.0), "lower is not");
+        assert!(
+            !h.note_held("2026-12-05", 700.2),
+            "nor the same, give or take"
+        );
         h.add_rest("2026-12-05");
         h.add_trim("2026-12-05");
         h.add_session(
@@ -151,12 +166,11 @@ mod tests {
                 game: "roblox".into(),
                 started: 100,
                 ended: 1300,
-                freed_mb: 800.0,
+                min_free_mb: 3000.0,
             },
         );
-        assert_eq!(h.freed_on("2026-12-05"), 500.0);
         let w = h.last_days(7);
-        assert_eq!(w.freed_mb, 1000.0);
+        assert_eq!(w.peak_held_mb, 700.0, "the highest day, never a sum");
         assert_eq!((w.rests, w.trims, w.game_secs), (1, 1, 1200));
     }
 
@@ -175,13 +189,25 @@ mod tests {
     #[test]
     fn weekly_once_on_sunday_and_never_while_gaming() {
         let mut h = History::default();
-        h.add_freed("2026-12-06", 2048.0);
+        h.note_held("2026-12-06", 2048.0);
         h.add_rest("2026-12-06");
         assert_eq!(h.weekly("2026-12-05", false, false), None, "not Sunday");
         assert_eq!(h.weekly("2026-12-06", true, true), None, "gaming");
         let t = h.weekly("2026-12-06", true, false).expect("shown");
-        assert!(t.contains("2.0 GB"), "{t}");
+        assert_eq!(
+            t,
+            "Rustle rested apps once and held back up to 2.0 GB from them."
+        );
         assert_eq!(h.weekly("2026-12-06", true, false), None, "once");
+    }
+
+    #[test]
+    fn old_history_with_summed_freed_memory_still_loads() {
+        let old = r#"{"days":[{"date":"2026-12-05","freed_mb":30208.0,"rests":3,"trims":1,"game_secs":0}],
+            "sessions":[{"game":"javaw","started":1,"ended":61,"freed_mb":900.0}]}"#;
+        let h: History = serde_json::from_str(old).unwrap();
+        assert_eq!((h.days[0].rests, h.days[0].peak_held_mb), (3, 0.0));
+        assert_eq!(h.sessions[0].min_free_mb, 0.0);
     }
 
     #[test]

@@ -346,7 +346,6 @@ pub fn subtree(root: u32, kids: &HashMap<u32, Vec<u32>>) -> Vec<u32> {
 mod tests {
     use super::*;
 
-    /// Manual, read-only: which processes Optimize RAM would see as working right now.
     #[test]
     fn this_process_is_seconds_old() {
         let (_, created) = cpu_cycles(std::process::id()).unwrap();
@@ -358,6 +357,7 @@ mod tests {
         assert!(age < 120, "the test binary started {age} s ago");
     }
 
+    /// Manual, read-only: which processes Optimize RAM would see as working right now.
     /// `cargo test --release busy_now -- --ignored --nocapture`
     #[test]
     #[ignore]

@@ -68,10 +68,9 @@ pub struct Status {
     /// When game mode started (unix seconds), 0 in Everyday.
     #[serde(default)]
     pub game_since: u64,
+    /// Memory resting apps' RAM caps keep out right now (MB): `ram::held_back`.
     #[serde(default)]
-    pub freed_today_mb: f64,
-    #[serde(default)]
-    pub freed_week_mb: f64,
+    pub held_back_mb: f64,
     #[serde(default)]
     pub tab_sleep: bool,
     /// System CPU and RAM use, one point a minute for the last 24 h, oldest first (0-100).
@@ -153,6 +152,9 @@ pub struct Touched {
     /// Held to a RAM cap while resting: the (min, max) limits it had before, to put back.
     #[serde(default)]
     pub ws_cap: Option<(u64, u64)>,
+    /// Bytes it held when it was capped, to show what the cap keeps out.
+    #[serde(default)]
+    pub held: u64,
 }
 
 /// What gaming mode changed, saved as it goes so a crash or reboot can still be undone.
