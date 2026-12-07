@@ -1,0 +1,53 @@
+# Changelog
+
+Rustle is in **beta**: it has been used daily on one Windows 11 PC. Reports from other PCs are
+welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/choose).
+
+## 0.7.0 (2026-12-06)
+
+- **Tune this PC**: the first launch offers, ticked, the Recommended Debloat preset (a restore
+  point first, every switch undoable) and the safe junk clean. Tab sleep is offered, not ticked.
+  "Not now" keeps both in the sidebar.
+- A new install fits the PC's RAM: 16 GB or less rests idle apps at the Deep level every day; the
+  free-RAM floor is about 30% of RAM (2-8 GB).
+
+## 0.6.1 (2026-12-06)
+
+- New mark: a copper coin stamped with a leaf holding a sleeping moon. The tray icon turns patina
+  green while apps rest and amber in game mode.
+
+## 0.6.0 (2026-12-06)
+
+- **Optimize RAM** trims only apps that are idle. Apps that are working are left alone, and apps
+  that take their memory straight back are skipped for 30 minutes. The Memory page says how much
+  came back. (Trimming everything freed 1.1 GB and 0.9 GB came back within 3 minutes.)
+- **Debloat** switches off only startup apps and tasks it knows (browser and vendor updaters);
+  others are marked Unknown and can be switched by hand. It never switches off what the PC needs
+  (laptop fan and battery tools, mouse and keyboard apps, Vietnamese typing, sign-in, antivirus).
+- Each Apply is measured before and after, can be undone on its own, and is followed by a check
+  of network, sound and sign-in, again after the next restart.
+- Switches that Windows turned back on are listed, with one button to switch them off again.
+- Optimize RAM never trims virtual machines or Android emulators.
+
+## 0.5.0 (2026-12-05)
+
+- Installs itself on first run, appears in Windows' Installed apps, and says goodbye on uninstall,
+  putting everything back.
+- Resting apps are held under a memory cap so what they handed back stays handed back.
+- Game mode boost: idle apps trimmed, background services paused, an all-cores power plan on AC
+  power, everything back when the game closes.
+- A sleeping AI agent wakes when you type in its terminal, not on its terminal's idle redraws.
+- Disk: opens at once from the last scan; tick blocks to delete them.
+
+## 0.4.0 (2026-12-05)
+
+- Idle AI agents sleep instead of only resting.
+- New pages: Disk, Clean, Startup and Debloat.
+
+## 0.2.0 (2026-12-05)
+
+- An always-on watcher in the tray, rest levels (Light, Balanced, Deep) and automatic game mode.
+
+## 0.1.0 (2026-12-04)
+
+- First release.

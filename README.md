@@ -14,11 +14,17 @@ you left open, and turns into a game mode by itself the moment a game starts.</p
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1c1a1e" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/written%20in-Rust-1c1a1e" alt="Written in Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1c1a1e" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/status-beta-ebba6a" alt="Beta">
 </p>
 
 <p align="center">
   <img src="docs/screenshot-overview.png" width="760" alt="Rustle's Overview: live CPU, memory and GPU, and a process table grouped by app">
 </p>
+
+> **Beta.** Rustle has been used every day on one Windows 11 PC and is now being tried on others.
+> Everything it changes can be put back: **Debloat > Undo last Apply**, or **Quit Rustle (put everything
+> back)** in the tray. Something odd? [Report it](https://github.com/Towfienes/Rustle/issues/new/choose).
+> What changed in each version: [CHANGELOG](CHANGELOG.md).
 
 ## Why
 

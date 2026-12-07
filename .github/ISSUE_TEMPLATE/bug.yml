@@ -1,0 +1,56 @@
+name: Something went wrong
+description: Rustle did something unexpected, or something stopped working after it.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying Rustle. If something stopped working after **Tune this PC** or a Debloat
+        Apply, **Debloat > Undo last Apply** puts it back. Quitting Rustle from the tray, or running
+        `Rustle.exe --restore`, wakes every resting app.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you saw instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Rustle version
+      description: Settings > About.
+      placeholder: "0.7.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows
+      description: Settings > System > About, "Edition" and "Version". Language too, if not English.
+      placeholder: "Windows 11 Home 24H2, Vietnamese"
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: RAM, and laptop or desktop
+      placeholder: "16 GB laptop"
+  - type: checkboxes
+    id: when
+    attributes:
+      label: When did it start
+      options:
+        - label: Right after installing
+        - label: After Tune this PC or a Debloat Apply
+        - label: In game mode
+        - label: When an app was resting or asleep
+        - label: After Clean
+  - type: textarea
+    id: status
+    attributes:
+      label: The last lines of Rustle's log (optional)
+      description: |
+        Open `%APPDATA%\Rustle\status.json` in Notepad and paste the `"log"` lines. They list
+        process names Rustle acted on; remove any you would rather not share.
+      render: text
