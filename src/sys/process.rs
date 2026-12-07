@@ -347,6 +347,17 @@ mod tests {
     use super::*;
 
     /// Manual, read-only: which processes Optimize RAM would see as working right now.
+    #[test]
+    fn this_process_is_seconds_old() {
+        let (_, created) = cpu_cycles(std::process::id()).unwrap();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let age = crate::engine::brain::age_secs(created, now_ms).unwrap();
+        assert!(age < 120, "the test binary started {age} s ago");
+    }
+
     /// `cargo test --release busy_now -- --ignored --nocapture`
     #[test]
     #[ignore]

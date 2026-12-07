@@ -934,6 +934,24 @@ impl Session {
         let first_tick = self.prev_cpu.is_empty();
         self.prev_cpu = next;
 
+        // A build/test marker keeps its unit busy while it is new or working: a dev server or
+        // watcher idling for hours no longer keeps the agent above it awake.
+        let kids = process::children_map(&procs);
+        let now_ms = unix_ms();
+        let marker_busy = |pid: u32| -> bool {
+            let age = self
+                .prev_cpu
+                .get(&pid)
+                .and_then(|m| super::brain::age_secs(m.created, now_ms));
+            let subtree = (!first_tick).then(|| {
+                process::subtree(pid, &kids)
+                    .iter()
+                    .filter_map(|q| cpu.get(q))
+                    .sum::<f64>()
+            });
+            super::brain::marker_busy(age, subtree)
+        };
+
         // Which unit is in front?
         let fg = process::foreground_pid();
         let samples: Vec<Sample> = units
@@ -947,10 +965,11 @@ impl Session {
                     // no baseline on the first tick: no measurement rather than a zero
                     root_cpu: (!first_tick).then_some(root_cpu),
                     tree_cpu: (!first_tick).then_some(tree_cpu),
-                    has_busy_marker: u.pids.iter().any(|p| {
+                    has_busy_marker: u.pids.iter().any(|&p| {
                         names
-                            .get(p)
+                            .get(&p)
                             .is_some_and(|n| any_matches(&self.cfg.busy_markers, n))
+                            && marker_busy(p)
                     }),
                     focused: fg.is_some_and(|f| u.pids.contains(&f)),
                     asleep: self.consoles.contains_key(&u.key),

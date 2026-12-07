@@ -20,6 +20,9 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 ## Decisions (keep unless the user changes them)
 - Busy = CPU cycles (`QueryProcessCycleTime`) averaged over 30 s; default 10 ms/s for the session root,
   100 ms/s for the whole tree. Tick-based CPU time (15.6 ms steps) made idle apps look busy.
+  A busy marker (cargo, vite, vitest...) counts while it is under 10 min old or its subtree works
+  (> 10 ms/s, `brain::marker_busy`): a dev server or watcher idling for hours no longer keeps its
+  agent awake.
 - Resting = BelowNormal priority + EcoQoS + low memory priority. Rest levels: Light (memory stays;
   trim only below `free_ram_floor_gb`), Balanced (everyday default: also trims after `trim_after_secs`,
   600), Deep (game default: trims at rest, purges standby). Focus or activity wakes a unit instantly.
