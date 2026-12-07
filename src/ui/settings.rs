@@ -257,6 +257,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         );
         changed |= row(
             ui,
+            "Unload local AI models",
+            "Ollama keeps a model in graphics memory for 5 minutes after you use it. A game started then gets it back; the model loads again on your next question.",
+            &mut c.unload_local_ai,
+        );
+        changed |= row(
+            ui,
             "Trim background apps at start",
             "The instant boost: every process that is not a worker, game or protected gives back its RAM.",
             &mut c.trim_background_on_start,
