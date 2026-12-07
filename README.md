@@ -66,9 +66,11 @@ or it starts working again, everything returns to normal in about a second.
 - **See where RAM goes.** Memory has two shelves: apps that are awake, and apps Rustle has put to rest.
   Rest one and it slides down while its bar shrinks to what it really gave back. **Optimize RAM**
   frees memory from every process except your game and the app in front, then shows what it got.
-- **Numbers that are real.** "Freed today", every Rest and Trim, and Optimize RAM are measured as the
-  change in memory, not a sum of guesses. If something could not be done, Rustle says why.
-  History is kept for 90 days.
+- **Numbers that are real.** Every Rest, Trim and Optimize RAM is measured as the change in memory,
+  and Optimize RAM also says how much the apps took back two minutes later. The Memory page shows
+  what resting apps are held back from right now, a number that can never be more than your RAM;
+  Rustle never adds up "freed" memory, because the same memory gets trimmed again and again. If
+  something could not be done, Rustle says why. History is kept for 90 days.
 - **Idle language servers go home.** Resting agent sessions can close their tsserver and other language
   servers, which often hold 300 MB or more each. They restart by themselves the next time they are needed.
 - **A map of your disk.** Disk shows a drive as solid blocks sized by space, with free space wrapped
@@ -170,7 +172,7 @@ src/
     units.rs       groups the process tree into worker units        (pure, tested)
     brain.rs       rest / wake / trim policy and rest levels         (pure, tested)
     games.rs       game detection and game mode on/off               (pure, tested)
-    history.rs     freed memory, rests and game sessions over time   (pure, tested)
+    history.rs     memory held back, rests and game sessions over time   (pure, tested)
     ram.rs         memory caps for resting apps, click results       (pure, tested)
     disk.rs        disk tree, blocks, saved scans, navigation        (pure, tested)
     clean.rs       clean-up tiers and the blocklist                  (pure, tested)
@@ -202,7 +204,7 @@ Everything Rustle writes lives in `%APPDATA%\Rustle\`:
 - `config.toml`: your settings and lists
 - `session.json`: what Rustle changed right now (deleted on restore)
 - `status.json`: live state for the window
-- `history.json`: freed memory, rests and game sessions, 90 days
+- `history.json`: memory held back, rests and game sessions, 90 days
 - `tab-sleep-backup.json`: browser policy values from before tab sleep was turned on
 - `commands\`: requests from the window, picked up by the watcher at once
 - `boost.json`: the steps of the last game mode switch, for the card

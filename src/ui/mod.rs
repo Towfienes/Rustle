@@ -492,7 +492,7 @@ impl App {
             self.page = Page::Settings;
         }
         ui.add_space(10.0);
-        self.freed_card(ui);
+        self.held_card(ui);
     }
 
     fn nav(&mut self, ui: &mut Ui, page: Page, icon: Icon, label: &str, trail: &str) {
@@ -647,8 +647,9 @@ impl App {
         }
     }
 
-    fn freed_card(&mut self, ui: &mut Ui) {
-        let today = self.live_status().map(|s| s.freed_today_mb).unwrap_or(0.0);
+    fn held_card(&mut self, ui: &mut Ui) {
+        // a snapshot that can never pass the PC's RAM, unlike the old "freed today" sum
+        let now = self.live_status().map(|s| s.held_back_mb).unwrap_or(0.0);
         if self.status_at.elapsed() < Duration::from_millis(50) {
             self.history = History::load();
         }
@@ -660,12 +661,12 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 {
-                    eyebrow(ui, "Freed today");
+                    eyebrow(ui, "Held back from idle apps");
                     ui.horizontal(|ui| {
-                        let (v, u) = if today >= 1024.0 {
-                            (format!("{:.1}", today / 1024.0), "GB")
+                        let (v, u) = if now >= 1024.0 {
+                            (format!("{:.1}", now / 1024.0), "GB")
                         } else {
-                            (format!("{today:.0}"), "MB")
+                            (format!("{now:.0}"), "MB")
                         };
                         big_number(ui, &v, u, 26.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
@@ -675,7 +676,7 @@ impl App {
                                 .iter()
                                 .rev()
                                 .take(7)
-                                .map(|d| d.freed_mb)
+                                .map(|d| d.peak_held_mb)
                                 .collect();
                             bars(ui, &days);
                         });
@@ -693,7 +694,7 @@ fn group_label(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
 }
 
-/// Last seven days of freed memory, newest on the right.
+/// Each of the last seven days' most held back at once, newest on the right.
 fn bars(ui: &mut Ui, newest_first: &[f64]) {
     let (rect, _) = ui.allocate_exact_size(vec2(52.0, 26.0), Sense::hover());
     let max = newest_first.iter().copied().fold(1.0, f64::max);

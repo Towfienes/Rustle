@@ -125,6 +125,16 @@ pub fn cap_for(ws: u64) -> u64 {
     (ws / 4).clamp(CAP_MIN, CAP_MAX)
 }
 
+/// Memory held back from resting apps right now: for each capped process, what it held
+/// before it rested minus what it holds now (bytes). A snapshot, never a running sum, so it
+/// can never come to more than the PC has; an app that grew past its old size counts 0.
+pub fn held_back(held_and_now: impl IntoIterator<Item = (u64, u64)>) -> u64 {
+    held_and_now
+        .into_iter()
+        .map(|(held, now)| held.saturating_sub(now))
+        .sum()
+}
+
 /// What one Rest, Trim or Wake did, measured in the app's RAM before and after.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ActionResult {
@@ -216,6 +226,20 @@ fn verb_base(verb: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_back_is_what_capped_apps_left_out_now() {
+        const MB: u64 = 1 << 20;
+        // an editor trimmed from 800 MB to its 200 MB cap, an agent from 300 to 60,
+        // and one that grew back past what it held (counts nothing, not less than nothing)
+        let caps = [
+            (800 * MB, 200 * MB),
+            (300 * MB, 60 * MB),
+            (100 * MB, 150 * MB),
+        ];
+        assert_eq!(held_back(caps), 840 * MB);
+        assert_eq!(held_back([]), 0);
+    }
 
     #[test]
     fn passes_that_free_little_back_off_up_to_16_minutes() {

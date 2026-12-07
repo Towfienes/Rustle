@@ -76,13 +76,15 @@ fn thousands(n: u64) -> String {
     out
 }
 
-/// "Over 23 days Rustle handed back 41 GB and rested apps 1,204 times." From the measured
+/// "Over 23 days Rustle rested apps 1,204 times and held back up to 2.1 GB from them at
+/// once." From the measured
 /// history only; None when there is nothing worth saying.
 pub fn farewell_line(h: &History) -> Option<String> {
     let days = h.days.len();
-    let freed_mb: f64 = h.days.iter().map(|d| d.freed_mb).sum();
     let rests: u64 = h.days.iter().map(|d| d.rests as u64).sum();
-    if days == 0 || (freed_mb < 100.0 && rests == 0) {
+    // the most held back at one moment, never a sum (a sum grew past the PC's RAM)
+    let peak_mb = h.days.iter().map(|d| d.peak_held_mb).fold(0.0, f64::max);
+    if days == 0 || rests == 0 {
         return None;
     }
     let span = if days == 1 {
@@ -90,19 +92,19 @@ pub fn farewell_line(h: &History) -> Option<String> {
     } else {
         format!("Over {days} days")
     };
-    let freed = if freed_mb >= 1024.0 {
-        format!("{:.0} GB", freed_mb / 1024.0)
+    let times = if rests == 1 {
+        "once".to_string()
     } else {
-        format!("{:.0} MB", freed_mb)
+        format!("{} times", thousands(rests))
     };
-    let mut line = format!("{span} Rustle handed back {freed}");
-    if rests > 0 {
-        let times = if rests == 1 {
-            "once".to_string()
+    let mut line = format!("{span} Rustle rested apps {times}");
+    if peak_mb >= 100.0 {
+        let peak = if peak_mb >= 1024.0 {
+            format!("{:.1} GB", peak_mb / 1024.0)
         } else {
-            format!("{} times", thousands(rests))
+            format!("{peak_mb:.0} MB")
         };
-        line.push_str(&format!(" and rested apps {times}"));
+        line.push_str(&format!(" and held back up to {peak} from them at once"));
     }
     line.push('.');
     Some(line)
@@ -160,10 +162,10 @@ mod tests {
         assert_eq!(get("Publisher"), Some(RegValue::Str("Lamng".into())));
     }
 
-    fn day(freed_mb: f64, rests: u32) -> Day {
+    fn day(peak_held_mb: f64, rests: u32) -> Day {
         Day {
             date: "2026-12-01".into(),
-            freed_mb,
+            peak_held_mb,
             rests,
             ..Default::default()
         }
@@ -173,21 +175,28 @@ mod tests {
     fn goodbye_line_uses_measured_history() {
         let mut h = History::default();
         assert_eq!(farewell_line(&h), None, "nothing to say yet");
-        h.days = vec![day(30_000.0, 700); 23];
-        h.days[0].freed_mb = 0.0;
-        let line = farewell_line(&h).unwrap();
-        assert!(
-            line.starts_with("Over 23 days Rustle handed back"),
-            "{line}"
-        );
-        assert!(line.contains("rested apps 16,100 times"), "{line}");
-        h.days = vec![day(512.0, 0)];
+        h.days = vec![day(900.0, 700); 23];
+        h.days[3].peak_held_mb = 2150.0;
         assert_eq!(
             farewell_line(&h).as_deref(),
-            Some("Today Rustle handed back 512 MB.")
+            Some(
+                "Over 23 days Rustle rested apps 16,100 times and held back up to 2.1 GB from them at once."
+            ),
+            "the highest day, not 23 days added up"
         );
-        h.days = vec![day(10.0, 0)];
-        assert_eq!(farewell_line(&h), None, "too small to mention");
+        h.days = vec![day(512.0, 1)];
+        assert_eq!(
+            farewell_line(&h).as_deref(),
+            Some("Today Rustle rested apps once and held back up to 512 MB from them at once.")
+        );
+        h.days = vec![day(10.0, 2)];
+        assert_eq!(
+            farewell_line(&h).as_deref(),
+            Some("Today Rustle rested apps 2 times."),
+            "too little held back to mention"
+        );
+        h.days = vec![day(4000.0, 0)];
+        assert_eq!(farewell_line(&h), None, "nothing rested");
     }
 
     #[test]

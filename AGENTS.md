@@ -30,8 +30,11 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   when a detected game has been in front (lists, launcher library folders, or a fullscreen window
   without a title bar: maximized windows are not fullscreen), and off `game_gone_prompt_secs` (120)
   after the last game closes. The window talks to the watcher through `engine::command` files + event.
-- "Freed" numbers are measured as the change in system free RAM after a trim or purge, never summed
-  per process. The window samples processes/GPU only while open (`ui/monitor.rs`); pdh stays out of
+- Memory numbers are snapshots, never running sums (issue #4: "Freed today 29.5 GB" on a 15 GB PC,
+  because the same pages were trimmed again and again). One trim or Optimize RAM is measured as the
+  change in system free RAM; the Memory card shows what resting apps' caps keep out right now
+  (`ram::held_back`, from `Touched::held`), history keeps each day's high (`Day::peak_held_mb`), and
+  a game session keeps its lowest free RAM. Next idea from #4: the game's hard faults/s. The window samples processes/GPU only while open (`ui/monitor.rs`); pdh stays out of
   the watcher.
 - Tab sleep writes HKCU browser policies (Chrome/Edge/Brave) after backing up the old values; unverified
   whether Chrome honours them on a non-domain PC (check chrome://policy).
