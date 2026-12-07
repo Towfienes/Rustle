@@ -121,10 +121,24 @@ impl Status {
         );
     }
 
-    /// True when the watcher wrote recently (it ticks every few seconds).
+    /// True when the watcher wrote recently (at least every `HEARTBEAT`).
     pub fn is_live(&self) -> bool {
         self.running && unix_now().saturating_sub(self.updated_at) < 30
     }
+}
+
+/// With the window closed nobody reads status.json, so the watcher writes it this often to
+/// show it is alive (well inside `is_live`'s 30 s) instead of every 5 s tick.
+pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Whether this tick writes status.json: always while the window is open or when something
+/// changed, otherwise once per `HEARTBEAT`.
+pub fn write_due(
+    changed: bool,
+    window_open: bool,
+    since_last: Option<std::time::Duration>,
+) -> bool {
+    changed || window_open || since_last.is_none_or(|d| d >= HEARTBEAT)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -266,5 +280,28 @@ impl BoostReport {
 
     pub fn load() -> Option<BoostReport> {
         serde_json::from_str(&std::fs::read_to_string(boost_path()).ok()?).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn writes_status_only_when_someone_may_read_it() {
+        let s = Duration::from_secs;
+        assert!(write_due(false, false, None), "first tick");
+        assert!(
+            !write_due(false, false, Some(s(5))),
+            "window closed, nothing new"
+        );
+        assert!(write_due(false, false, Some(s(20))), "heartbeat");
+        assert!(write_due(false, true, Some(s(5))), "window open");
+        assert!(write_due(true, false, Some(s(5))), "something changed");
+        assert!(
+            HEARTBEAT < Duration::from_secs(30),
+            "must stay inside is_live"
+        );
     }
 }

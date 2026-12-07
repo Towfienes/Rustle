@@ -571,12 +571,25 @@ fn log(how: How, path: &Path, bytes: u64) {
     } else {
         crate::config::data_dir()
     };
+    let path = dir.join("deletions.log");
+    rotate_if_big(&path, LOG_LIMIT);
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("deletions.log"))
+        .open(&path)
     {
         let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// deletions.log only grows; past this size it becomes deletions.old.log (replacing the
+/// previous one) and a new log starts, so one big clean-up never leaves a huge file and the
+/// last 4-8 MB of history stay.
+const LOG_LIMIT: u64 = 4 * 1024 * 1024;
+
+fn rotate_if_big(path: &Path, limit: u64) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() >= limit) {
+        let _ = std::fs::rename(path, path.with_extension("old.log"));
     }
 }
 
@@ -689,6 +702,24 @@ pub fn delete_picked(paths: &[(PathBuf, u64)], how: How, step: &mut dyn FnMut(u6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deletions_log_rolls_over_past_its_limit() {
+        let dir = std::env::temp_dir().join(format!("rustle-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("deletions.log");
+        std::fs::write(&log, vec![b'x'; 10]).unwrap();
+        rotate_if_big(&log, 100);
+        assert!(log.exists(), "under the limit: stays");
+        std::fs::write(&log, vec![b'x'; 100]).unwrap();
+        rotate_if_big(&log, 100);
+        assert!(!log.exists());
+        assert_eq!(
+            std::fs::read(dir.join("deletions.old.log")).unwrap().len(),
+            100
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn cleans_only_inside_its_root_and_keeps_the_root() {

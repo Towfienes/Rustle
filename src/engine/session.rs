@@ -94,6 +94,8 @@ pub struct Session {
     free_at_start_gb: f64,
     freed_at_start_gb: f64,
     self_pid: u32,
+    /// When status.json was last written (status::write_due).
+    status_at: Option<Instant>,
     /// Nominal CPU clock for cycle-to-time conversion.
     mhz: f64,
     /// Agents asleep, and the console that wakes each one when it gets input.
@@ -184,6 +186,7 @@ impl Session {
             free_at_start_gb: memory::info().free_gb,
             freed_at_start_gb: 0.0,
             self_pid: std::process::id(),
+            status_at: None,
             mhz: system::cpu_mhz(),
             consoles: HashMap::new(),
             last_optimize: None,
@@ -1060,7 +1063,11 @@ impl Session {
             self.file.save();
             self.history.save();
         }
-        self.write_status(memory::info(), games, &cpu);
+        let window = system::window_open(crate::ui::WINDOW_TITLE);
+        if super::status::write_due(changed, window, self.status_at.map(|t| t.elapsed())) {
+            self.write_status(memory::info(), games, &cpu);
+            self.status_at = Some(Instant::now());
+        }
         notice
     }
 
@@ -1223,9 +1230,10 @@ impl Session {
             if manual {
                 memory::flush_modified();
             }
-            if !asleep || manual {
-                self.brain.force(k, Phase::Trimmed, self.now());
-            }
+            // handed back and capped: mark it so the brain does not pick it to trim again
+            // (asleep agents used to stay Resting and were trimmed a second time 5-20 s
+            // later for 0-4 MB; frozen, they cannot take memory back anyway)
+            self.brain.force(k, Phase::Trimmed, self.now());
         }
         let group = &self.cfg.workers[k.group];
         if group.per_process && self.cfg.close_idle_language_servers {

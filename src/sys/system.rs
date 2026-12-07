@@ -370,6 +370,11 @@ pub fn message_box(text: &str, title: &str, flags: u32) -> i32 {
     }
 }
 
+/// Whether a top-level window with exactly this title exists.
+pub fn window_open(title: &str) -> bool {
+    unsafe { FindWindowW(std::ptr::null(), wide(title).as_ptr()) != 0 }
+}
+
 /// Dark, navy title bar for a top-level window (Windows 11; older builds ignore it).
 pub fn style_title_bar(title: &str, rgb: (u8, u8, u8), text: (u8, u8, u8)) -> bool {
     unsafe {
