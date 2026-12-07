@@ -241,3 +241,11 @@ exclusions, so scans do not slow down game loading. Protection stays on.
 thing the license asks is that copies keep the copyright notice. Inter is © The Inter Project Authors, under the SIL Open Font License
 (`assets/fonts/Inter-LICENSE.txt`). The Debloat presets follow the tweak lists of
 [WinUtil](https://github.com/ChrisTitusTech/winutil) by Chris Titus Tech (MIT). Made by **Lamng**.
+
+The **Rustle** name and logo are not covered by the MIT License. A fork or modified build
+must use a different name and icon; saying it is based on Rustle is welcome.
+
+## Contributing
+
+Rustle is created and maintained by Lamng Ngo. Bug reports, ideas and pull requests are welcome:
+see [CONTRIBUTING.md](CONTRIBUTING.md). Every change is reviewed by the maintainer before it is merged.
