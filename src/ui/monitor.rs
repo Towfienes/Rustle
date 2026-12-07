@@ -1,14 +1,52 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! What the window shows live: processes grouped by app, CPU, RAM and GPU. Sampled on its
-//! own thread every 2 s while the window is open; closing the window ends the thread.
+//! own thread while the window is open; closing the window ends the thread. In front it
+//! looks at every process every 2 s; behind other windows every 10 s, and minimized not at
+//! all. The CPU and RAM charts keep a point every 2 s either way (two cheap system reads),
+//! so they have no gaps when the window comes back.
 use crate::config::{Config, any_matches};
 use crate::sys::{gpu::GpuSampler, memory, process, system};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 pub const PERIOD: Duration = Duration::from_secs(2);
+/// How often the process list is read while the window is behind other windows.
+const BEHIND_PERIOD: Duration = Duration::from_secs(10);
+
+/// Where the window is, set by the UI every frame and read by the sampling thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    Front = 0,
+    Behind = 1,
+    Minimized = 2,
+}
+
+static PACE: AtomicU8 = AtomicU8::new(Pace::Front as u8);
+
+pub fn set_pace(p: Pace) {
+    PACE.store(p as u8, Ordering::Relaxed);
+}
+
+fn pace() -> Pace {
+    match PACE.load(Ordering::Relaxed) {
+        1 => Pace::Behind,
+        2 => Pace::Minimized,
+        _ => Pace::Front,
+    }
+}
+
+/// Whether this tick reads the whole process list, given where the window is and how long
+/// ago the last full read was.
+fn full_read_due(pace: Pace, since_full: Duration) -> bool {
+    match pace {
+        Pace::Front => true,
+        Pace::Behind => since_full >= BEHIND_PERIOD,
+        Pace::Minimized => false,
+    }
+}
 /// 15 minutes of 2 s points.
 pub const LIVE_POINTS: usize = 450;
 
@@ -230,10 +268,9 @@ impl Sampler {
         }
     }
 
-    fn sample(&mut self) -> Snapshot {
-        let elapsed_100ns = (self.prev_at.elapsed().as_secs_f64() * 1e7).max(1.0);
-        self.prev_at = Instant::now();
-
+    /// System CPU since the last call and RAM now, added to the charts. Cheap: two system
+    /// calls, so it runs every tick even while the process list is not read.
+    fn totals(&mut self) -> (f32, memory::MemInfo) {
         let (idle, total) = system::cpu_times_total();
         let (pi, pt) = self.prev_sys;
         self.prev_sys = (idle, total);
@@ -243,7 +280,30 @@ impl Sampler {
         } else {
             (100.0 * (1.0 - idle.saturating_sub(pi) as f64 / dt as f64)).clamp(0.0, 100.0) as f32
         };
+        let mem = memory::info();
+        let used = mem.total_gb - mem.free_gb;
+        push(&mut self.cpu_hist, cpu);
+        push(
+            &mut self.ram_hist,
+            (used / mem.total_gb.max(0.1) * 100.0) as f32,
+        );
+        (cpu, mem)
+    }
 
+    /// A tick without the process list: the charts move on, GPU holds its last value so its
+    /// chart stays in step with the others.
+    fn tick_light(&mut self) {
+        self.totals();
+        if let Some(&last) = self.gpu_hist.back() {
+            push(&mut self.gpu_hist, last);
+        }
+    }
+
+    fn sample(&mut self) -> Snapshot {
+        let elapsed_100ns = (self.prev_at.elapsed().as_secs_f64() * 1e7).max(1.0);
+        self.prev_at = Instant::now();
+
+        let (cpu, mem) = self.totals();
         let gpu = self.gpu.as_mut().map(|g| g.sample());
         let procs = process::snapshot();
         self.paths
@@ -321,13 +381,7 @@ impl Sampler {
         self.cpu_ema = ema;
         apps.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.ram_mb.total_cmp(&a.ram_mb)));
 
-        let mem = memory::info();
         let used = mem.total_gb - mem.free_gb;
-        push(&mut self.cpu_hist, cpu);
-        push(
-            &mut self.ram_hist,
-            (used / mem.total_gb.max(0.1) * 100.0) as f32,
-        );
         if let Some(g) = &gpu {
             push(&mut self.gpu_hist, g.total);
         }
@@ -363,16 +417,36 @@ pub fn start(tx: Sender<super::Msg>, ctx: eframe::egui::Context) {
         // the first CPU numbers need a baseline; its icons still go to the window
         let mut icons = s.sample().new_icons;
         std::thread::sleep(Duration::from_millis(700));
+        let mut last_full: Option<Instant> = None;
         loop {
-            let mut snap = s.sample();
-            snap.new_icons.append(&mut icons);
-            if tx.send(super::Msg::Live(Box::new(snap))).is_err() {
-                break;
+            let since = last_full.map_or(Duration::MAX, |t| t.elapsed());
+            if full_read_due(pace(), since) {
+                last_full = Some(Instant::now());
+                let mut snap = s.sample();
+                snap.new_icons.append(&mut icons);
+                if tx.send(super::Msg::Live(Box::new(snap))).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            } else {
+                s.tick_light();
             }
-            ctx.request_repaint();
-            std::thread::sleep(PERIOD);
+            wait_tick();
         }
     });
+}
+
+/// Sleep one period, but cut it short when the window comes to the front after being
+/// behind or minimized, so it shows fresh numbers at once.
+fn wait_tick() {
+    let start = Instant::now();
+    let was = pace();
+    while start.elapsed() < PERIOD {
+        std::thread::sleep(Duration::from_millis(100));
+        if was != Pace::Front && pace() == Pace::Front {
+            return;
+        }
+    }
 }
 
 /// What an End button closes, once the user confirms.
@@ -447,6 +521,19 @@ mod tests {
         assert!(!can_end(Kind::App, "audiodg", &cfg), "never-touch list");
         assert!(can_end(Kind::Agent, "claude", &cfg));
         assert!(can_end(Kind::App, "chrome", &cfg));
+    }
+
+    #[test]
+    fn reads_the_process_list_less_when_nobody_looks() {
+        let s = Duration::from_secs;
+        assert!(full_read_due(Pace::Front, s(0)), "in front: every tick");
+        assert!(!full_read_due(Pace::Behind, s(4)));
+        assert!(full_read_due(Pace::Behind, s(10)));
+        assert!(full_read_due(Pace::Behind, Duration::MAX), "first read");
+        assert!(
+            !full_read_due(Pace::Minimized, Duration::MAX),
+            "minimized: never"
+        );
     }
 
     #[test]

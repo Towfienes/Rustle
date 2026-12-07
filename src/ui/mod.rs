@@ -67,6 +67,8 @@ pub struct App {
     boost_seen: u64,
     boost_read_at: f64,
     status_at: Instant,
+    /// When the last frame started, for `pace_frames`.
+    frame_at: Instant,
     /// config.toml's time when this window last read or wrote it: an edit made elsewhere is
     /// picked up instead of being overwritten by the next settings change.
     cfg_mtime: Option<std::time::SystemTime>,
@@ -219,6 +221,7 @@ impl App {
             boost_seen: crate::engine::status::BoostReport::load().map_or(0, |r| r.id),
             boost_read_at: f64::MIN,
             status_at: Instant::now(),
+            frame_at: Instant::now(),
             cfg_mtime: cfg_mtime(),
             pending_mode: None,
             pending_phase: Vec::new(),
@@ -361,6 +364,30 @@ impl App {
             self.cfg_mtime = cfg_mtime();
             command::send(&Command::Reload);
         }
+    }
+
+    /// Tell the sampler where the window is, and hold frames to at most 60 a second in front
+    /// and 20 behind. egui asks for vsync, but on some PCs (this one, a laptop) the driver
+    /// ignores it: while a bar glided the Memory page drew about 430 frames a second and
+    /// used a third of a CPU core, even behind other windows.
+    fn pace_frames(&mut self, ctx: &egui::Context) {
+        let (focused, minimized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.focused.unwrap_or(true), v.minimized.unwrap_or(false))
+        });
+        monitor::set_pace(if minimized {
+            monitor::Pace::Minimized
+        } else if focused {
+            monitor::Pace::Front
+        } else {
+            monitor::Pace::Behind
+        });
+        let min_frame = Duration::from_micros(if focused { 16_667 } else { 50_000 });
+        let since = self.frame_at.elapsed();
+        if since < min_frame {
+            std::thread::sleep(min_frame - since);
+        }
+        self.frame_at = Instant::now();
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -788,6 +815,7 @@ pub fn page_title(ui: &mut Ui, title: &str, chip: Option<(&str, egui::Color32)>)
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.pace_frames(&ctx);
         if !self.title_styled {
             self.title_styled = crate::sys::system::style_title_bar(
                 WINDOW_TITLE,
