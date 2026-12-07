@@ -113,6 +113,31 @@ pub const TREE_FACTOR: f64 = 10.0;
 /// Ticks in the CPU average (6 x 5 s = 30 s).
 pub const WINDOW: usize = 6;
 
+/// A build or test marker this young keeps its session busy whatever its CPU: builds wait on
+/// disk and network between bursts.
+pub const MARKER_FRESH_SECS: u64 = 600;
+/// Past that, the marker and what runs under it must be working (ms of CPU per second).
+pub const MARKER_BUSY_MS: f64 = 10.0;
+
+/// Does a running build/test marker keep its session busy? A build is new or working; a dev
+/// server or watcher (`vite`, `vitest`, `tsc --watch`) that has sat idle for 10 minutes is not,
+/// so the session it runs under can rest. `age_secs`: since the marker started;
+/// `subtree_ms`: CPU of the marker and its children this tick. Unknown counts as busy.
+pub fn marker_busy(age_secs: Option<u64>, subtree_ms: Option<f64>) -> bool {
+    match (age_secs, subtree_ms) {
+        (Some(age), _) if age < MARKER_FRESH_SECS => true,
+        (_, Some(ms)) => ms > MARKER_BUSY_MS,
+        (_, None) => true,
+    }
+}
+
+/// Seconds since a process started, from its FILETIME creation time (100 ns since 1601).
+pub fn age_secs(created_filetime: u64, now_unix_ms: u64) -> Option<u64> {
+    const FILETIME_TO_UNIX_SECS: u64 = 11_644_473_600;
+    let created = (created_filetime / 10_000_000).checked_sub(FILETIME_TO_UNIX_SECS)?;
+    (now_unix_ms / 1000).checked_sub(created)
+}
+
 impl Brain {
     pub fn new(busy_cpu: f64, floor_gb: f64) -> Brain {
         Brain {
@@ -236,6 +261,43 @@ impl Brain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fresh_build_is_busy_even_while_it_waits() {
+        assert!(marker_busy(Some(30), Some(0.0)), "cargo fetching crates");
+        assert!(marker_busy(Some(599), Some(0.0)));
+    }
+
+    #[test]
+    fn an_old_marker_is_busy_only_while_it_works() {
+        // vite dev server or vitest --watch, started an hour ago
+        assert!(!marker_busy(Some(3600), Some(0.4)), "idle watcher");
+        assert!(
+            marker_busy(Some(3600), Some(250.0)),
+            "the watcher rebuilding"
+        );
+    }
+
+    #[test]
+    fn an_unknown_marker_still_counts_as_before() {
+        assert!(marker_busy(Some(3600), None), "first tick: no CPU yet");
+        assert!(marker_busy(None, None));
+        assert!(!marker_busy(None, Some(0.0)));
+    }
+
+    #[test]
+    fn age_from_filetime() {
+        // 2026-01-01 00:00:00 UTC
+        let unix = 1_767_225_600u64;
+        let ft = (unix + 11_644_473_600) * 10_000_000;
+        assert_eq!(age_secs(ft, (unix + 90) * 1000), Some(90));
+        assert_eq!(
+            age_secs(ft, (unix - 5) * 1000),
+            None,
+            "clock behind the start"
+        );
+        assert_eq!(age_secs(0, unix * 1000), None, "no creation time");
+    }
 
     const BUSY: f64 = 10.0;
 

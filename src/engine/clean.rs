@@ -150,6 +150,15 @@ pub fn disk_refusal(path: &Path, places: &Places) -> Option<&'static str> {
     if parts.len() <= 3 && parts.get(1) == Some(&"users") {
         return Some("A user account's folder.");
     }
+    // and everything inside other accounts (Public and Default too): Rustle runs as admin,
+    // so Windows would let it delete another person's files
+    if let Some(users) = places.profile.parent().and_then(norm)
+        && !profile.is_empty()
+        && under(&p, &users)
+        && !under(&p, &profile)
+    {
+        return Some("Another account's files.");
+    }
     // all of Windows and the program folders, even the caches Clean may empty
     let system = std::iter::once(&places.windows).chain(places.system.iter());
     if protected(path, places)
@@ -349,6 +358,10 @@ mod tests {
             r"C:\Program Files\Steam",
             r"C:\Users",
             r"C:\Users\other",
+            r"C:\Users\other\Documents\thesis.docx",
+            r"C:\Users\other\Downloads\old.iso",
+            r"C:\Users\Public\Videos\clip.mp4",
+            r"C:\Users\lam2\Downloads",
             r"C:\Users\lam\AppData\Local\Discord",
             r"C:\Users\lam\Documents",
             r"C:\$Recycle.Bin\S-1-5",

@@ -34,6 +34,38 @@ const LANGUAGE_SERVER_HINTS: &[&str] = &[
 ];
 const LANGUAGE_SERVER_EXES: &[&str] = &["rust-analyzer", "gopls", "clangd", "omnisharp"];
 
+/// An MCP server's command line. Agents do not start a dead MCP server again on their own
+/// (Claude Code needs `/mcp` to reconnect), so neither it nor anything it started is closed:
+/// `mcp-language-server` matches the language-server hints, and a gopls under it is its LSP.
+fn is_mcp_command(command_line: &str) -> bool {
+    let c = command_line.to_ascii_lowercase();
+    c.contains("mcp") || c.contains("modelcontextprotocol")
+}
+
+/// Whether `pid` or one of its ancestors up to (not including) the session root is an MCP
+/// server. `parent` maps pid to parent pid; the walk stops at a root, a loop or after 32 steps.
+fn under_mcp(
+    pid: u32,
+    parent: &HashMap<u32, u32>,
+    roots: &[u32],
+    is_mcp: &dyn Fn(u32) -> bool,
+) -> bool {
+    let mut p = pid;
+    for _ in 0..32 {
+        if roots.contains(&p) {
+            return false;
+        }
+        if is_mcp(p) {
+            return true;
+        }
+        match parent.get(&p) {
+            Some(&pp) if pp != p && pp != 0 => p = pp,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Per-pid CPU bookkeeping between ticks.
 #[derive(Clone, Copy)]
 struct CpuMark {
@@ -103,6 +135,8 @@ pub struct Session {
     /// Agents asleep, and the console that wakes each one when it gets input.
     consoles: HashMap<UnitKey, Console>,
     last_optimize: Option<Instant>,
+    /// Seconds before the next under-the-floor pass in game (`ram::pressure_wait`).
+    pressure_wait: u64,
     optimized: Option<Optimized>,
     /// Which apps took their memory back after earlier Optimize RAM passes.
     regrow: super::ram::Regrow,
@@ -193,6 +227,7 @@ impl Session {
             mhz: system::cpu_mhz(),
             consoles: HashMap::new(),
             last_optimize: None,
+            pressure_wait: super::ram::PRESSURE_EVERY_SECS,
             optimized: None,
             regrow: super::ram::Regrow::default(),
             regrow_check: None,
@@ -259,6 +294,8 @@ impl Session {
             started: unix_now(),
             freed_mb: 0.0,
         });
+        // a new game starts with passes every 2 minutes again
+        self.pressure_wait = super::ram::PRESSURE_EVERY_SECS;
         self.brain.level = self.cfg.game_level;
         self.note(format!(
             "Game mode on for {name}. Free RAM {:.1} GB.",
@@ -316,25 +353,50 @@ impl Session {
 
         // 2. Pause services, all at once (each stop can take seconds).
         let services = self.cfg.services.clone();
-        let stopped: Vec<(String, bool)> = std::thread::scope(|scope| {
+        // `net stop /y` takes the services that depend on each one down with it: note which of
+        // them were running, so they are started again too (FDResPub under fdPHost, a printer
+        // helper or Fax under Spooler, WMPNetworkSvc under WSearch)
+        let depends_on = system::service_dependencies();
+        let depends_on = &depends_on;
+        let stopped: Vec<(String, bool, Vec<String>)> = std::thread::scope(|scope| {
             let jobs: Vec<_> = services
                 .iter()
                 .map(|name| {
                     scope.spawn(move || {
-                        let ok = system::service_running(name) && system::stop_service(name);
-                        (name.clone(), ok)
+                        if !system::service_running(name) {
+                            return (name.clone(), false, Vec::new());
+                        }
+                        let along: Vec<String> = super::games::dependents_of(name, depends_on)
+                            .into_iter()
+                            .filter(|d| system::service_running(d))
+                            .collect();
+                        (name.clone(), system::stop_service(name), along)
                     })
                 })
                 .collect();
             jobs.into_iter().filter_map(|j| j.join().ok()).collect()
         });
         let mut paused = Vec::new();
-        for (name, ok) in stopped {
+        for (name, ok, along) in stopped {
             if ok {
-                if !self.file.stopped_services.contains(&name) {
-                    self.file.stopped_services.push(name.clone());
+                for s in std::iter::once(&name).chain(along.iter()) {
+                    if !self
+                        .file
+                        .stopped_services
+                        .iter()
+                        .any(|x| x.eq_ignore_ascii_case(s))
+                    {
+                        self.file.stopped_services.push(s.clone());
+                    }
                 }
-                self.note(format!("Paused service {name}"));
+                if along.is_empty() {
+                    self.note(format!("Paused service {name}"));
+                } else {
+                    self.note(format!(
+                        "Paused service {name} (and {}, which depend on it)",
+                        along.join(", ")
+                    ));
+                }
                 paused.push(name);
             }
         }
@@ -607,18 +669,28 @@ impl Session {
         });
     }
 
-    /// In game, when free RAM falls under the floor again: optimize, at most every 2 minutes.
+    /// In game, when free RAM falls under the floor again: optimize, at most every 2 minutes,
+    /// less often while passes give little back (`ram::pressure_wait`).
     fn optimize_under_pressure(&mut self) {
         if self.game.is_none() || memory::info().free_gb >= self.cfg.free_ram_floor_gb {
             return;
         }
-        if self
-            .last_optimize
-            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(120))
-        {
+        let wait = std::time::Duration::from_secs(self.pressure_wait);
+        if self.last_optimize.is_some_and(|t| t.elapsed() < wait) {
             return;
         }
         self.optimize_ram();
+        let freed = self
+            .optimized
+            .as_ref()
+            .map_or(0.0, |o| (o.after_gb - o.before_gb).max(0.0));
+        self.pressure_wait = super::ram::pressure_wait(self.pressure_wait, freed);
+        if self.pressure_wait > super::ram::PRESSURE_EVERY_SECS {
+            self.note(format!(
+                "Free RAM stays under the floor with the game running; next try in {} min",
+                self.pressure_wait / 60
+            ));
+        }
     }
 
     /// Game mode off: services, power plan and closed apps come back; resting apps keep resting.
@@ -955,6 +1027,24 @@ impl Session {
         let first_tick = self.prev_cpu.is_empty();
         self.prev_cpu = next;
 
+        // A build/test marker keeps its unit busy while it is new or working: a dev server or
+        // watcher idling for hours no longer keeps the agent above it awake.
+        let kids = process::children_map(&procs);
+        let now_ms = unix_ms();
+        let marker_busy = |pid: u32| -> bool {
+            let age = self
+                .prev_cpu
+                .get(&pid)
+                .and_then(|m| super::brain::age_secs(m.created, now_ms));
+            let subtree = (!first_tick).then(|| {
+                process::subtree(pid, &kids)
+                    .iter()
+                    .filter_map(|q| cpu.get(q))
+                    .sum::<f64>()
+            });
+            super::brain::marker_busy(age, subtree)
+        };
+
         // Which unit is in front?
         let fg = process::foreground_pid();
         let samples: Vec<Sample> = units
@@ -968,10 +1058,11 @@ impl Session {
                     // no baseline on the first tick: no measurement rather than a zero
                     root_cpu: (!first_tick).then_some(root_cpu),
                     tree_cpu: (!first_tick).then_some(tree_cpu),
-                    has_busy_marker: u.pids.iter().any(|p| {
+                    has_busy_marker: u.pids.iter().any(|&p| {
                         names
-                            .get(p)
+                            .get(&p)
                             .is_some_and(|n| any_matches(&self.cfg.busy_markers, n))
+                            && marker_busy(p)
                     }),
                     focused: fg.is_some_and(|f| u.pids.contains(&f)),
                     asleep: self.consoles.contains_key(&u.key),
@@ -1609,6 +1700,17 @@ fn close_language_servers(unit: &Unit, names: &HashMap<u32, &str>) -> f64 {
         .copied()
         .filter(|&p| !unit.roots.contains(&p) && is_ls(p))
         .collect();
+    // read once per rest, only when language servers may be closed
+    let mcp_now: HashSet<u32> = unit
+        .pids
+        .iter()
+        .copied()
+        .filter(|&p| process::command_line(p).is_some_and(|c| is_mcp_command(&c)))
+        .collect();
+    let hits: Vec<u32> = hits
+        .into_iter()
+        .filter(|&p| !under_mcp(p, &parent, &unit.roots, &|q| mcp_now.contains(&q)))
+        .collect();
     let mut freed = 0.0;
     for &pid in &hits {
         // the topmost match takes its whole subtree with it
@@ -1626,6 +1728,39 @@ fn close_language_servers(unit: &Unit, names: &HashMap<u32, &str>) -> f64 {
 #[cfg(test)]
 mod settle_tests {
     use super::*;
+
+    #[test]
+    fn mcp_servers_are_recognised_by_their_command_line() {
+        assert!(is_mcp_command(
+            r"node C:\npm\node_modules\mcp-language-server\dist\index.js --lsp gopls"
+        ));
+        assert!(is_mcp_command(
+            r"npx -y @modelcontextprotocol/server-filesystem C:\code"
+        ));
+        assert!(is_mcp_command("uvx serena-MCP-server"));
+        assert!(!is_mcp_command(
+            r"node C:\npm\typescript-language-server\lib\cli.mjs --stdio"
+        ));
+    }
+
+    #[test]
+    fn a_language_server_under_an_mcp_server_is_left_alone() {
+        // claude(1) -> node mcp-language-server(2) -> gopls(3); claude(1) -> tsserver(4)
+        let parent: HashMap<u32, u32> = [(1, 100), (2, 1), (3, 2), (4, 1)].into();
+        let is_mcp = |p: u32| p == 2;
+        assert!(
+            under_mcp(2, &parent, &[1], &is_mcp),
+            "the MCP server itself"
+        );
+        assert!(under_mcp(3, &parent, &[1], &is_mcp), "its LSP child");
+        assert!(
+            !under_mcp(4, &parent, &[1], &is_mcp),
+            "the agent's own tsserver"
+        );
+        // a parent loop or a missing parent ends the walk
+        let looped: HashMap<u32, u32> = [(5, 6), (6, 5)].into();
+        assert!(!under_mcp(5, &looped, &[1], &is_mcp));
+    }
 
     #[test]
     fn the_last_frame_after_freezing_is_not_typing() {

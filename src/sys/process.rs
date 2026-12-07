@@ -347,6 +347,17 @@ mod tests {
     use super::*;
 
     /// Manual, read-only: which processes Optimize RAM would see as working right now.
+    #[test]
+    fn this_process_is_seconds_old() {
+        let (_, created) = cpu_cycles(std::process::id()).unwrap();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let age = crate::engine::brain::age_secs(created, now_ms).unwrap();
+        assert!(age < 120, "the test binary started {age} s ago");
+    }
+
     /// `cargo test --release busy_now -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -486,9 +497,11 @@ mod tests {
         // Sleep: frozen, its CPU cycles stop.
         assert!(suspend(pid), "freeze");
         std::thread::sleep(Duration::from_millis(200));
-        let c0 = cpu_times(pid).unwrap().0;
+        // cycles, not GetProcessTimes: those move in 15.6 ms steps, and the fake agent mostly
+        // sleeps, so "it runs again" below failed about half the time on a quiet PC
+        let c0 = cpu_cycles(pid).unwrap().0;
         std::thread::sleep(Duration::from_millis(600));
-        let c1 = cpu_times(pid).unwrap().0;
+        let c1 = cpu_cycles(pid).unwrap().0;
         assert_eq!(c0, c1, "a frozen process runs no cycles");
 
         // Wake: thawed and uncapped, it works again and takes its memory back.
@@ -498,7 +511,7 @@ mod tests {
             "awake again it should hold its 200 MB, has {} MB",
             mb(pid)
         );
-        assert!(cpu_times(pid).unwrap().0 > c1, "it runs again");
+        assert!(cpu_cycles(pid).unwrap().0 > c1, "it runs again");
 
         // Trim by hand: memory goes back at once.
         let before = mb(pid);

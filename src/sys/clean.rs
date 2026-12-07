@@ -682,10 +682,19 @@ pub fn clean_with(t: &Target, how: How, step: &mut dyn FnMut(u64)) -> Outcome {
 /// `engine::clean::disk_refusal` again right here, a whole git repo with changes not committed
 /// is left alone, and every deletion is logged. `step` gets the bytes handled after each one.
 pub fn delete_picked(paths: &[(PathBuf, u64)], how: How, step: &mut dyn FnMut(u64)) -> Outcome {
-    let places = places();
+    delete_picked_in(paths, how, step, &places())
+}
+
+/// `delete_picked` against given places (tests use their own, never the real profile).
+fn delete_picked_in(
+    paths: &[(PathBuf, u64)],
+    how: How,
+    step: &mut dyn FnMut(u64),
+    places: &clean::Places,
+) -> Outcome {
     let mut o = Outcome::default();
     for (path, bytes) in paths {
-        let refused = real(path).is_none_or(|p| clean::disk_refusal(&p, &places).is_some())
+        let refused = real(path).is_none_or(|p| clean::disk_refusal(&p, places).is_some())
             || (path.join(".git").exists() && git_dirty(path));
         if !refused && remove(path, how) {
             log(how, path, *bytes);
@@ -828,12 +837,31 @@ mod tests {
 
     #[test]
     fn disk_delete_refuses_apps_data_and_keeps_the_file() {
-        // the temp folder sits in AppData, which the Disk map must never delete from
-        let f = std::env::temp_dir().join(format!("rustle-disk-{}.txt", std::process::id()));
-        std::fs::write(&f, b"keep me").unwrap();
-        let o = delete_picked(&[(f.clone(), 7)], How::Forever, &mut |_| {});
-        assert_eq!((o.items, o.skipped), (0, 1));
-        assert!(f.exists(), "a refused path must stay");
-        let _ = std::fs::remove_file(&f);
+        // a profile of our own, so the test does not depend on where %TEMP% lives
+        // (it used to assume AppData, and deleted the file for real when TEMP was elsewhere)
+        let base = std::env::temp_dir().join(format!("rustle-disk-{}", std::process::id()));
+        let profile = base.join("Users").join("me");
+        let app_data = profile.join(r"AppData\Local\SomeApp");
+        let other = base.join("Users").join("other").join("Documents");
+        std::fs::create_dir_all(&app_data).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let in_app_data = app_data.join("data.bin");
+        let in_other = other.join("thesis.docx");
+        std::fs::write(&in_app_data, b"keep me").unwrap();
+        std::fs::write(&in_other, b"keep me").unwrap();
+        let places = clean::Places {
+            profile: real(&profile).unwrap(),
+            ..Default::default()
+        };
+        let o = delete_picked_in(
+            &[(in_app_data.clone(), 7), (in_other.clone(), 7)],
+            How::Forever,
+            &mut |_| {},
+            &places,
+        );
+        assert_eq!((o.items, o.skipped), (0, 2));
+        assert!(in_app_data.exists(), "a refused path must stay");
+        assert!(in_other.exists(), "another account's file must stay");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

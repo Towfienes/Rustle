@@ -20,6 +20,9 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 ## Decisions (keep unless the user changes them)
 - Busy = CPU cycles (`QueryProcessCycleTime`) averaged over 30 s; default 10 ms/s for the session root,
   100 ms/s for the whole tree. Tick-based CPU time (15.6 ms steps) made idle apps look busy.
+  A busy marker (cargo, vite, vitest...) counts while it is under 10 min old or its subtree works
+  (> 10 ms/s, `brain::marker_busy`): a dev server or watcher idling for hours no longer keeps its
+  agent awake.
 - Resting = BelowNormal priority + EcoQoS + low memory priority. Rest levels: Light (memory stays;
   trim only below `free_ram_floor_gb`), Balanced (everyday default: also trims after `trim_after_secs`,
   600), Deep (game default: trims at rest, purges standby). Focus or activity wakes a unit instantly.
@@ -39,7 +42,7 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 - Every system change is recorded first (`session.json`, `debloat-backup.json`) so restore survives crashes.
 - Deleting (Clean) follows `engine::clean` tiers: Safe (rebuildable, one click, permanent), Review
   (user's own files, never pre-ticked, Recycle Bin or a 1.5 s hold to delete forever), and a hard
-  blocklist (Windows, Program Files, ProgramData, drive roots, installed apps' AppData, cloud-only
+  blocklist (Windows, Program Files, ProgramData, drive roots, other accounts' files, installed apps' AppData, cloud-only
   files, dirty git repos). Every deletion goes to deletions.log. Apps are only removed by their own
   uninstaller (`sys/installed.rs`); Store apps by Remove-AppxPackage from a fixed list (`sys/appx.rs`).
 - Debloat never switches off what the PC needs (`debloat::NEEDED`: laptop battery/fan tools like G-Helper,
@@ -56,7 +59,7 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   servers and builds under it keep running); while asleep its children's CPU never wakes it.
 - Game mode boost, learned by measuring Razer Cortex before/after on this PC: Clean RAM trims
   every process but games, `keep_in_ram` and Rustle (`Session::optimize_ram`, also the
-  Optimize RAM button and, in game, under the floor every 2 min); `GAME_SERVICES` (Cortex's list
+  Optimize RAM button and, in game, under the floor every 2 min, backing off to 16 min while passes free under 0.2 GB: `ram::pressure_wait`); `GAME_SERVICES` (Cortex's list
   minus wlidsvc, NgcSvc, VaultSvc); power plan "Rustle Game" (`system::GAME_PLAN`, no core
   parking, CPU min 100%) on AC only; Sticky Keys shortcut off; Ollama models unloaded through its CLI
   (`ollama ps` / `ollama stop`, no network code; measured 1.7 GB of VRAM back in 70 ms). Every switch writes

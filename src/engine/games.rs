@@ -289,9 +289,68 @@ pub fn parse_ollama_ps(out: &str) -> Vec<LoadedModel> {
         .collect()
 }
 
+/// Every service that depends on `name`, directly or through another, given each service's
+/// `DependOnService` list. `net stop /y` stops all of them with it, so game mode has to know
+/// them to start them again. Names compare case-insensitively; dependents come out in the
+/// order found, each once, never `name` itself.
+pub fn dependents_of(name: &str, depends_on: &[(String, Vec<String>)]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut queue = vec![name.to_ascii_lowercase()];
+    while let Some(next) = queue.pop() {
+        for (svc, deps) in depends_on {
+            let svc_lc = svc.to_ascii_lowercase();
+            if deps.iter().any(|d| d.eq_ignore_ascii_case(&next))
+                && !svc.eq_ignore_ascii_case(name)
+                && !out.iter().any(|o| o.eq_ignore_ascii_case(svc))
+            {
+                out.push(svc.clone());
+                queue.push(svc_lc);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn deps(list: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+        list.iter()
+            .map(|(s, d)| (s.to_string(), d.iter().map(|x| x.to_string()).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn dependents_are_found_through_each_other() {
+        // measured on a Windows 11 PC: FDResPub depends on fdPHost; WSearch has
+        // WMPNetworkSvc and workfolderssvc
+        let map = deps(&[
+            ("FDResPub", &["RpcSs", "http", "fdPHost"]),
+            ("WMPNetworkSvc", &["http", "WSearch"]),
+            ("workfolderssvc", &["RpcSs", "wsearch"]),
+            ("Fax", &["TapiSrv", "Spooler"]),
+            ("PrinterHelper", &["fax"]),
+            ("Audiosrv", &["AudioEndpointBuilder"]),
+        ]);
+        assert_eq!(dependents_of("fdPHost", &map), vec!["FDResPub"]);
+        assert_eq!(
+            dependents_of("WSearch", &map),
+            vec!["WMPNetworkSvc", "workfolderssvc"]
+        );
+        assert_eq!(
+            dependents_of("spooler", &map),
+            vec!["Fax", "PrinterHelper"],
+            "through Fax, any case"
+        );
+        assert!(dependents_of("SysMain", &map).is_empty());
+    }
+
+    #[test]
+    fn a_dependency_loop_ends() {
+        let map = deps(&[("A", &["B"]), ("B", &["A"]), ("C", &["A"])]);
+        assert_eq!(dependents_of("A", &map), vec!["B", "C"]);
+    }
 
     #[test]
     fn reads_loaded_models_from_ollama_ps() {

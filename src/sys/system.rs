@@ -228,7 +228,33 @@ pub fn service_running(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Stop and wait (net.exe waits for the service; sc.exe does not).
+/// Each installed service with the services it depends on (`DependOnService`; load-order
+/// groups, written "+Group", are left out). Read from the registry, no admin needed.
+pub fn service_dependencies() -> Vec<(String, Vec<String>)> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    let Ok(services) = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services", KEY_READ)
+    else {
+        return Vec::new();
+    };
+    services
+        .enum_keys()
+        .filter_map(Result::ok)
+        .filter_map(|name| {
+            let deps: Vec<String> = services
+                .open_subkey_with_flags(&name, KEY_READ)
+                .ok()?
+                .get_value("DependOnService")
+                .ok()?;
+            let deps: Vec<String> = deps.into_iter().filter(|d| !d.starts_with('+')).collect();
+            (!deps.is_empty()).then_some((name, deps))
+        })
+        .collect()
+}
+
+/// Stop and wait (net.exe waits for the service; sc.exe does not). `/y` also stops the
+/// services that depend on it: find them first with `engine::games::dependents_of`.
 pub fn stop_service(name: &str) -> bool {
     run_ok("net.exe", &["stop", name, "/y"])
 }
@@ -477,6 +503,23 @@ mod tests {
             assert!(ollama_stop(&m.name), "could not unload {}", m.name);
         }
         assert!(ollama_loaded().is_empty(), "everything unloaded");
+    }
+
+    #[test]
+    fn reads_service_dependencies_from_the_registry() {
+        let deps = service_dependencies();
+        // nearly every Windows service needs the RPC service
+        let rpc = crate::engine::games::dependents_of("RpcSs", &deps);
+        assert!(
+            rpc.len() > 10,
+            "only {} services depend on RpcSs",
+            rpc.len()
+        );
+        assert!(
+            deps.iter()
+                .all(|(_, d)| d.iter().all(|x| !x.starts_with('+'))),
+            "load-order groups are left out"
+        );
     }
 
     #[test]
