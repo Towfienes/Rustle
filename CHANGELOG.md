@@ -3,6 +3,21 @@
 Rustle is in **beta**: it has been used daily on one Windows 11 PC. Reports from other PCs are
 welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/choose).
 
+## 0.7.1 (2026-12-07)
+
+- **The window costs far less CPU.** On this laptop the graphics driver ignored vsync, so while
+  a bar glided the Memory page drew about 430 frames a second (362 ms of CPU per second, 381
+  behind other windows). Rustle now draws at most 60 frames a second in front and 20 behind, and
+  reads the process list every 10 s behind other windows and not at all minimized: 37.5 ms/s in
+  front, 13 behind, 3 minimized.
+- **One window only.** Clicking Open in the tray, or the Start menu entry, several times while
+  the window started used to open one window per click. Now the first one comes to the front.
+- **Minecraft counts as a game** when started from PrismLauncher, MultiMC, the official launcher
+  and others (they run plain java.exe in a normal window): game mode, High priority, and Optimize
+  RAM leaves it alone.
+- The watcher writes status.json every 20 s while the window is closed (every tick while it is
+  open), and no longer trims sleeping agents a second time. deletions.log rolls over at 4 MB.
+
 ## 0.7.0 (2026-12-06)
 
 - **Tune this PC**: the first launch offers, ticked, the Recommended Debloat preset (a restore

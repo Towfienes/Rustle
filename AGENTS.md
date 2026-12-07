@@ -90,6 +90,17 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   measures what came back; a name that took back over half is skipped for 30 min (`ram::Regrow`).
   Measured on this PC: trimming everything freed 1.1 GB and 0.9 GB came back within 3 min, from
   running apps. Same idea as Process Lasso's SmartTrim. The window shows the share that came back.
+- The window draws at most 60 frames a second in front and 20 behind (`App::pace_frames`): the
+  driver on this laptop ignores vsync, and the Memory page's gliding bars drew ~430 fps (362 ms
+  CPU/s). The sampler reads the process list every 2 s in front, 10 s behind, never minimized
+  (`monitor::Pace`); CPU/RAM chart points stay every 2 s. Measure with frames, not screenshots:
+  screen captures of a non-elevated egui window come out white on this PC.
+- One window: a named lock (`Local\Rustle.Window`) taken before the window shows (`claim_window`);
+  a second launch brings the first to the front. The tray ignores Open clicks for 1.5 s.
+- The watcher writes status.json every tick only while the window is open or something changed,
+  else every 20 s (`status::write_due`, inside `is_live`'s 30 s).
+- Minecraft is a game: java/javaw whose command line has a Minecraft or launcher marker
+  (`games::is_minecraft`, read once per pid). PrismLauncher runs plain javaw.exe in a window.
 - Optimize RAM never trims VMs or Android emulators (`engine::ram::is_vm_host`: qemu-system-*, vmmem,
   VirtualBox, VMware, BlueStacks, LDPlayer, Nox, MEmu): trimming a guest OS makes it page for minutes.
 - License: MIT (the user chose it over GPL: anyone may take and share the code). Every .rs file starts
