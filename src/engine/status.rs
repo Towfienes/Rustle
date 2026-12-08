@@ -185,6 +185,15 @@ impl SessionFile {
     pub fn delete() {
         let _ = std::fs::remove_file(session_path());
     }
+
+    /// Forget processes that have exited: nothing is left to put back, and a watcher that runs
+    /// for weeks would otherwise keep every pid it ever rested (measured: 31 of 71 entries
+    /// dead after 6.5 h). Returns how many were dropped.
+    pub fn prune_dead(&mut self, alive: impl Fn(u32) -> bool) -> usize {
+        let before = self.touched.len();
+        self.touched.retain(|t| alive(t.pid));
+        before - self.touched.len()
+    }
 }
 
 /// What the tray icon says when hovered.
@@ -384,6 +393,26 @@ Version 0.8.0 is ready"
         assert!(tray_tip(&v).chars().count() < 128);
     }
     use std::time::Duration;
+
+    #[test]
+    fn exited_processes_leave_the_session_record() {
+        let t = |pid| Touched {
+            pid,
+            created: 1,
+            priority: 32,
+            suspended: false,
+            ws_cap: None,
+            held: 0,
+        };
+        let mut f = SessionFile {
+            touched: vec![t(10), t(11), t(12)],
+            ..Default::default()
+        };
+        assert_eq!(f.prune_dead(|pid| pid != 11), 1);
+        let left: Vec<u32> = f.touched.iter().map(|t| t.pid).collect();
+        assert_eq!(left, vec![10, 12]);
+        assert_eq!(f.prune_dead(|_| true), 0, "nothing else goes");
+    }
 
     #[test]
     fn writes_status_only_when_someone_may_read_it() {

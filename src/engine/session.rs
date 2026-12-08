@@ -66,6 +66,20 @@ fn under_mcp(
     false
 }
 
+/// Pids Rustle has changed whose process name matches `pattern` (a "never rest" name, with the
+/// config's wildcards): they are put back at once.
+fn touched_named(touched: &[Touched], names: &HashMap<u32, &str>, pattern: &str) -> Vec<u32> {
+    touched
+        .iter()
+        .map(|t| t.pid)
+        .filter(|pid| {
+            names
+                .get(pid)
+                .is_some_and(|n| crate::config::name_matches(pattern, n))
+        })
+        .collect()
+}
+
 /// Per-pid CPU bookkeeping between ticks.
 #[derive(Clone, Copy)]
 struct CpuMark {
@@ -422,7 +436,7 @@ impl Session {
             report.mark(3, StepState::Skipped, "On battery: your plan stays");
         } else {
             if self.file.prev_power_plan.is_none() {
-                self.file.prev_power_plan = system::active_power_plan();
+                self.file.prev_power_plan = system::plan_to_remember(system::active_power_plan());
                 self.file.save();
             }
             if system::ensure_game_plan() && system::set_power_plan(system::GAME_PLAN) {
@@ -732,7 +746,7 @@ impl Session {
         }
         match self.file.prev_power_plan.take() {
             Some(plan) => {
-                let ok = system::set_power_plan(&plan);
+                let ok = system::restore_power_plan(&plan);
                 items += ok as usize;
                 report.mark(
                     1,
@@ -922,6 +936,15 @@ impl Session {
                     if hit {
                         self.wake(k);
                     }
+                }
+                // what already rests comes back now, wherever it sits: a group's label
+                // ("Browsers") is not the process name, and once the name is excluded the unit
+                // may be gone by the next tick, leaving the process capped until Rustle exits
+                let procs = process::snapshot();
+                let names: HashMap<u32, &str> =
+                    procs.iter().map(|p| (p.pid, p.name.as_str())).collect();
+                for pid in touched_named(&self.file.touched, &names, &name) {
+                    self.restore_pid(pid);
                 }
                 self.note(format!("{name} will never rest"));
             }
@@ -1149,6 +1172,12 @@ impl Session {
         let units_now = &self.units;
         self.consoles.retain(|k, _| units_now.contains_key(k));
         let mut changed = false;
+        // an exited process has nothing left to put back: without this the record of a watcher
+        // that runs for weeks keeps every pid it ever rested. An empty snapshot is a failed one,
+        // never a PC without processes: it must not wipe the record of a frozen agent.
+        if !names.is_empty() && self.file.prune_dead(|pid| names.contains_key(&pid)) > 0 {
+            self.file.save();
+        }
         for a in actions {
             changed = true;
             match a {
@@ -1741,7 +1770,7 @@ fn restore_rest(file: &SessionFile) {
         system::start_service(name);
     }
     if let Some(plan) = &file.prev_power_plan {
-        system::set_power_plan(plan);
+        system::restore_power_plan(plan);
     }
     for path in &file.relaunch {
         if std::path::Path::new(path).exists() {
@@ -1882,6 +1911,25 @@ mod settle_tests {
         // a parent loop or a missing parent ends the walk
         let looped: HashMap<u32, u32> = [(5, 6), (6, 5)].into();
         assert!(!under_mcp(5, &looped, &[1], &is_mcp));
+    }
+
+    #[test]
+    fn never_rest_finds_rested_processes_by_name_not_by_unit_label() {
+        let t = |pid| Touched {
+            pid,
+            created: 1,
+            priority: 32,
+            suspended: false,
+            ws_cap: None,
+            held: 0,
+        };
+        // two chrome processes and a node, all rested; 40 is gone from the process list
+        let touched = [t(10), t(11), t(20), t(40)];
+        let names: HashMap<u32, &str> = [(10, "chrome"), (11, "chrome"), (20, "node")].into();
+        assert_eq!(touched_named(&touched, &names, "chrome"), vec![10, 11]);
+        assert_eq!(touched_named(&touched, &names, "Chrome.exe"), vec![10, 11]);
+        assert_eq!(touched_named(&touched, &names, "no*"), vec![20]);
+        assert!(touched_named(&touched, &names, "firefox").is_empty());
     }
 
     #[test]

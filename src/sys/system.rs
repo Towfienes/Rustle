@@ -317,6 +317,30 @@ pub fn set_power_plan(guid: &str) -> bool {
 /// the CPU never clocked down, the way game boosters do it. Fixed GUID so it is made once.
 pub const GAME_PLAN: &str = "7a3f1c52-5e1d-4b7e-9c2a-52757374a1e0";
 
+/// Windows' built-in Balanced plan: every PC has it, so a restore always has somewhere to land.
+pub const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+
+/// The plan to write down before game mode switches it. If Rustle's own plan is the active one
+/// (a crash left it on and the record was lost), "restoring" it would keep the PC on it for
+/// good (every core awake, the CPU never slowed): Balanced takes its place.
+pub fn plan_to_remember(active: Option<String>) -> Option<String> {
+    active.map(|g| {
+        if g.eq_ignore_ascii_case(GAME_PLAN) {
+            BALANCED.to_string()
+        } else {
+            g
+        }
+    })
+}
+
+/// Put the user's plan back; if Windows refuses it (the plan was deleted meanwhile), fall back
+/// to Balanced rather than leave Rustle's game plan active. A record written before
+/// `plan_to_remember` existed may name the game plan itself: that goes to Balanced too.
+pub fn restore_power_plan(guid: &str) -> bool {
+    let guid = plan_to_remember(Some(guid.to_string())).unwrap_or_default();
+    set_power_plan(&guid) || (!guid.eq_ignore_ascii_case(BALANCED) && set_power_plan(BALANCED))
+}
+
 /// Make sure the game plan exists and is set up; false when powercfg refuses.
 pub fn ensure_game_plan() -> bool {
     let exists = run_ok("powercfg.exe", &["/query", GAME_PLAN, "SUB_PROCESSOR"]);
@@ -568,6 +592,22 @@ mod tests {
         assert_ne!(rustle_window(), 0, "open a Rustle window first");
         assert!(close_rustle_window());
         assert_eq!(rustle_window(), 0, "gone");
+    }
+
+    #[test]
+    fn rustles_own_plan_is_never_the_one_to_go_back_to() {
+        let remembered = |g: &str| plan_to_remember(Some(g.to_string()));
+        assert_eq!(remembered(GAME_PLAN).as_deref(), Some(BALANCED));
+        assert_eq!(
+            remembered(&GAME_PLAN.to_uppercase()).as_deref(),
+            Some(BALANCED)
+        );
+        assert_eq!(
+            remembered(HIGH_PERFORMANCE).as_deref(),
+            Some(HIGH_PERFORMANCE),
+            "the user's own plan stays"
+        );
+        assert_eq!(plan_to_remember(None), None);
     }
 
     #[test]
