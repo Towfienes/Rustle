@@ -7,6 +7,7 @@
 //!   Rustle.exe --watch    gaming mode: tray icon + watcher, a few MB
 //!   Rustle.exe --restore  end gaming mode from a script or shortcut
 //!   Rustle.exe --uninstall  the farewell window (Windows' "Installed apps" runs this)
+//!   Rustle.exe --update     download, check and install the newer version GitHub offers
 //!
 //! Run from anywhere else (a download), it first installs itself to
 //! %LOCALAPPDATA%\Programs\Rustle and lists itself in "Installed apps".
@@ -115,6 +116,11 @@ fn claim_window(dev: bool) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // started by the watcher or the window, so already elevated; never through the task
+    if args.iter().any(|a| a == engine::install::UPDATE_ARG) {
+        sys::update::run();
+        return;
+    }
     let mode = if args.iter().any(|a| a == "--from-task") {
         take_launch_mode()
     } else {

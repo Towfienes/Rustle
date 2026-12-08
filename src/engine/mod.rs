@@ -14,3 +14,4 @@ pub mod session;
 pub mod status;
 pub mod treemap;
 pub mod units;
+pub mod update;

@@ -13,13 +13,30 @@ const ICON_ID: u32 = 1;
 const CMD_OPEN: usize = 1;
 const CMD_RESTORE: usize = 2;
 const CMD_GAME: usize = 4;
+const CMD_OPTIMIZE: usize = 5;
+const CMD_UPDATE: usize = 6;
+/// Resting apps take the ids from here up, in menu order.
+const CMD_WAKE: usize = 100;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayEvent {
     Open,
     Restore,
     ToggleGame,
     BalloonClicked,
+    /// A resting app picked in the menu, by its unit label.
+    Wake(String),
+    OptimizeRam,
+    Update,
+}
+
+/// What the right-click menu lists besides its fixed items.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MenuModel {
+    /// Resting apps: (unit label, menu text).
+    pub resting: Vec<(String, String)>,
+    /// A newer version ready to install.
+    pub update: Option<String>,
 }
 
 thread_local! {
@@ -27,6 +44,7 @@ thread_local! {
     static TASKBAR_CREATED: RefCell<u32> = const { RefCell::new(0) };
     static READD: RefCell<bool> = const { RefCell::new(false) };
     static GAME_ON: RefCell<bool> = const { RefCell::new(false) };
+    static MENU: RefCell<MenuModel> = RefCell::new(MenuModel::default());
 }
 
 pub struct Tray {
@@ -34,6 +52,7 @@ pub struct Tray {
     icon: HICON,
     tip: String,
     look: Look,
+    dot: bool,
 }
 
 fn push(e: TrayEvent) {
@@ -61,23 +80,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 }
 
 unsafe fn show_menu(hwnd: HWND) {
+    let model = MENU.with(|m| m.borrow().clone());
     unsafe {
         let menu = CreatePopupMenu();
-        AppendMenuW(menu, MF_STRING, CMD_OPEN, wide("Open Rustle").as_ptr());
+        let add = |flags: u32, id: usize, text: &str| {
+            AppendMenuW(menu, flags, id, wide(text).as_ptr());
+        };
+        add(MF_STRING, CMD_OPEN, "Open Rustle");
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        if !model.resting.is_empty() {
+            add(MF_STRING | MF_GRAYED, 0, "Resting · click one to wake it");
+            for (i, (_, text)) in model.resting.iter().enumerate() {
+                add(MF_STRING, CMD_WAKE + i, &format!("    {text}"));
+            }
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        }
+        add(MF_STRING, CMD_OPTIMIZE, "Optimize RAM now");
         let game = GAME_ON.with(|g| *g.borrow());
         let flags = if game {
             MF_STRING | MF_CHECKED
         } else {
             MF_STRING
         };
-        AppendMenuW(menu, flags, CMD_GAME, wide("Game mode").as_ptr());
+        add(flags, CMD_GAME, "Game mode");
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            CMD_RESTORE,
-            wide("Quit Rustle (put everything back)").as_ptr(),
-        );
+        if let Some(v) = &model.update {
+            add(MF_STRING, CMD_UPDATE, &format!("Update to {v}"));
+        }
+        add(MF_STRING, CMD_RESTORE, "Quit Rustle (put everything back)");
         let mut pt = POINT::default();
         GetCursorPos(&mut pt);
         // Required so the menu closes when the user clicks elsewhere.
@@ -96,6 +126,13 @@ unsafe fn show_menu(hwnd: HWND) {
             CMD_OPEN => push(TrayEvent::Open),
             CMD_RESTORE => push(TrayEvent::Restore),
             CMD_GAME => push(TrayEvent::ToggleGame),
+            CMD_OPTIMIZE => push(TrayEvent::OptimizeRam),
+            CMD_UPDATE => push(TrayEvent::Update),
+            c if c >= CMD_WAKE => {
+                if let Some((label, _)) = model.resting.get(c - CMD_WAKE) {
+                    push(TrayEvent::Wake(label.clone()));
+                }
+            }
             _ => {}
         }
     }
@@ -123,13 +160,17 @@ pub fn icon_from_rgba(rgba: &[u8], size: u32) -> HICON {
     }
 }
 
-fn mark(look: Look) -> HICON {
+fn mark(look: Look, dot: bool) -> HICON {
     let want = unsafe {
         GetSystemMetrics(49 /* SM_CXSMICON */)
     }
     .max(16) as u32;
     let (px, size) = crate::art::tray_mark(look, want);
-    icon_from_rgba(px, size)
+    if dot {
+        icon_from_rgba(&crate::art::with_update_dot(px, size), size)
+    } else {
+        icon_from_rgba(px, size)
+    }
 }
 
 impl Tray {
@@ -172,12 +213,13 @@ impl Tray {
             TASKBAR_CREATED.with(|t| {
                 *t.borrow_mut() = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())
             });
-            let icon = mark(Look::Awake);
+            let icon = mark(Look::Awake, false);
             let tray = Tray {
                 hwnd,
                 icon,
                 tip: tip.to_owned(),
                 look: Look::Awake,
+                dot: false,
             };
             tray.add();
             Some(tray)
@@ -201,15 +243,17 @@ impl Tray {
         unsafe { Shell_NotifyIconW(NIM_ADD, &d) };
     }
 
-    /// Copper coin, green with patina while apps rest, amber in game mode.
-    pub fn set_look(&mut self, look: Look) {
+    /// Copper coin, green with patina while apps rest, amber in game mode; a light dot when
+    /// a new version is ready.
+    pub fn set_look(&mut self, look: Look, dot: bool) {
         GAME_ON.with(|g| *g.borrow_mut() = look == Look::Game);
-        if look == self.look {
+        if look == self.look && dot == self.dot {
             return;
         }
         self.look = look;
+        self.dot = dot;
         let old = self.icon;
-        self.icon = mark(look);
+        self.icon = mark(look, dot);
         let mut d = self.base();
         d.uFlags = NIF_ICON;
         d.hIcon = self.icon;
@@ -217,6 +261,11 @@ impl Tray {
             Shell_NotifyIconW(NIM_MODIFY, &d);
             DestroyIcon(old);
         }
+    }
+
+    /// The resting apps and update the next right-click shows.
+    pub fn set_menu(&self, model: MenuModel) {
+        MENU.with(|m| *m.borrow_mut() = model);
     }
 
     pub fn set_tip(&mut self, tip: &str) {

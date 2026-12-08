@@ -3,6 +3,17 @@
 Rustle is in **beta**: it has been used daily on one Windows 11 PC. Reports from other PCs are
 welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/choose).
 
+## 0.8.0 (2026-12-08)
+
+- **Updates in one click.** Once a day Rustle asks GitHub whether a newer version is out (Settings
+  can turn this off; nothing about your PC is sent). A new version shows up once as a notice, as a
+  dot on the tray icon and as a line in the window. Update now downloads it, checks it against
+  GitHub's SHA-256 digest, waits until you are out of game mode, and restarts Rustle by itself.
+- **A tray that tells you more.** Hover it: mode, how many apps rest, what they are held back from,
+  and free RAM. Right-click: wake a resting app, optimize RAM now, switch game mode, or update.
+- Quit in the tray closes the window too.
+- Installing over a version whose window is still open no longer stops halfway.
+
 ## 0.7.2 (2026-12-07)
 
 With fixes and a feature from bminhnemhoi, Rustle's first outside contributor.

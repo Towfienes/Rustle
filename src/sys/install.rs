@@ -4,7 +4,7 @@
 //! adds a Start menu shortcut and an entry in Windows' "Installed apps" list (HKCU, no admin).
 //! Removing it from that list runs `Rustle.exe --uninstall`, which shows the farewell window
 //! (`ui::farewell`) and calls the clean-up functions below.
-use crate::engine::install::{self as plan, EXE_NAME, OLD_EXE_NAME, RegValue, UNINSTALL_KEY};
+use crate::engine::install::{self as plan, EXE_NAME, RegValue, UNINSTALL_KEY};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use winreg::RegKey;
@@ -64,11 +64,15 @@ pub fn running_from_install_dir() -> bool {
     plan::same_path(&running_exe(), &installed_exe().display().to_string())
 }
 
-/// Delete the exe an update renamed aside, once nothing runs it any more.
+/// Delete the exes updates renamed aside, those nothing runs any more.
 pub fn cleanup_old() {
-    let old = install_dir().join(OLD_EXE_NAME);
-    if old.exists() {
-        let _ = std::fs::remove_file(old);
+    let Ok(entries) = std::fs::read_dir(install_dir()) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if plan::is_old_exe(&e.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_file(e.path());
+        }
     }
 }
 
@@ -90,10 +94,14 @@ pub fn install_if_needed() -> Option<PathBuf> {
     let fresh = dir.join("Rustle.new.exe");
     std::fs::copy(&exe, &fresh).ok()?;
     if target.exists() {
-        // a running exe cannot be overwritten but it can be renamed
-        let old = dir.join(OLD_EXE_NAME);
-        let _ = std::fs::remove_file(&old);
-        if std::fs::rename(&target, &old).is_err() {
+        // a running exe cannot be overwritten but it can be renamed; the usual spot may be
+        // held by a window or watcher from an earlier version, so take the next free one
+        let aside = (1..=9).find(|&n| {
+            let old = dir.join(plan::old_exe_name(n));
+            let _ = std::fs::remove_file(&old);
+            std::fs::rename(&target, &old).is_ok()
+        });
+        if aside.is_none() {
             let _ = std::fs::remove_file(&fresh);
             return None;
         }
@@ -172,6 +180,8 @@ pub fn schedule_self_delete() -> bool {
     if !running_from_install_dir() {
         return false;
     }
+    // the watcher is stopped by now: older exes updates put aside can go
+    cleanup_old();
     let cmd = plan::self_delete_command(&install_dir().display().to_string());
     std::process::Command::new("cmd.exe")
         .raw_arg(format!("/d /c \"{cmd}\""))

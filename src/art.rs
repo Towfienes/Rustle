@@ -55,6 +55,46 @@ pub fn tray_mark(look: Look, want: u32) -> (&'static [u8], u32) {
     (tray_pixels(look)[i], TRAY_SIZES[i])
 }
 
+/// The mark with a light dot in its top-right corner: a new version is ready. Light with a
+/// graphite ring so it reads on the copper, patina and amber coins alike, even at 16 px.
+pub fn with_update_dot(px: &[u8], size: u32) -> Vec<u8> {
+    const FILL: [f32; 3] = [246.0, 239.0, 230.0]; // the window's light text colour
+    const RING: [f32; 3] = [27.0, 26.0, 25.0]; // graphite
+    let mut out = px.to_vec();
+    let s = size as f32;
+    let r = (s * 0.18).max(3.0); // 16 px: 3 px; 32 px: 5.8 px
+    let (cx, cy) = (s - r - 0.5, r + 0.5);
+    for y in 0..size {
+        for x in 0..size {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            // how much of this pixel the ring and the fill cover, for smooth edges
+            let ring = (r + 0.5 - d).clamp(0.0, 1.0);
+            let fill = (r - 0.5 - d).clamp(0.0, 1.0);
+            if ring == 0.0 {
+                continue;
+            }
+            let i = ((y * size + x) * 4) as usize;
+            let a0 = out[i + 3] as f32 / 255.0;
+            let mut rgb = [out[i] as f32, out[i + 1] as f32, out[i + 2] as f32];
+            // ring over the coin, then the fill over the ring (straight alpha)
+            let a1 = ring + a0 * (1.0 - ring);
+            for (c, k) in rgb.iter_mut().zip(RING) {
+                *c = (k * ring + *c * a0 * (1.0 - ring)) / a1.max(1e-6);
+            }
+            for (c, k) in rgb.iter_mut().zip(FILL) {
+                *c = k * fill + *c * (1.0 - fill);
+            }
+            out[i..i + 4].copy_from_slice(&[
+                rgb[0].round() as u8,
+                rgb[1].round() as u8,
+                rgb[2].round() as u8,
+                (a1 * 255.0).round() as u8,
+            ]);
+        }
+    }
+    out
+}
+
 /// The everyday coin, RGBA with straight alpha: 64 px for window icons, 96 px for the sidebar.
 pub fn render_icon(size: u32) -> Vec<u8> {
     match size {
@@ -100,8 +140,41 @@ mod tests {
 
     #[test]
     fn the_three_looks_differ() {
+        for size in [16u32, 32] {
+            let (px, n) = tray_mark(Look::Awake, size);
+            let dotted = with_update_dot(px, n);
+            assert_eq!(dotted.len(), px.len());
+            let at = |x: u32, y: u32| &dotted[((y * n + x) * 4) as usize..][..4];
+            // the dot's middle is light and opaque; the far corner is untouched
+            let r = (n as f32 * 0.18).max(3.0);
+            let (cx, cy) = ((n as f32 - r - 0.5) as u32, (r + 0.5) as u32);
+            assert_eq!(at(cx, cy), &[0xF6, 0xEF, 0xE6, 0xFF], "{n} px");
+            assert_eq!(at(0, n - 1), &px[((n - 1) * n * 4) as usize..][..4]);
+        }
         let a = tray_mark(Look::Awake, 32).0;
         assert_ne!(a, tray_mark(Look::Resting, 32).0);
         assert_ne!(a, tray_mark(Look::Game, 32).0);
+    }
+}
+
+#[cfg(test)]
+mod dump {
+    /// Manual: writes the dotted tray marks as raw RGBA to temp for a look.
+    /// `cargo test dump_dotted_marks -- --ignored`
+    #[test]
+    #[ignore]
+    fn dump_dotted_marks() {
+        use super::*;
+        for (name, look) in [
+            ("awake", Look::Awake),
+            ("resting", Look::Resting),
+            ("game", Look::Game),
+        ] {
+            for size in [16u32, 24, 32] {
+                let (px, n) = tray_mark(look, size);
+                let p = std::env::temp_dir().join(format!("rustle-dot-{name}-{n}.rgba"));
+                std::fs::write(p, with_update_dot(px, n)).unwrap();
+            }
+        }
     }
 }
