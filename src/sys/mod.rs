@@ -4,6 +4,7 @@
 //! so the decision logic in `engine` stays pure and testable.
 pub mod appx;
 pub mod browsers;
+pub mod claude;
 pub mod clean;
 pub mod events;
 pub mod ffi;
@@ -16,3 +17,4 @@ pub mod process;
 pub mod scan;
 pub mod system;
 pub mod tray;
+pub mod update;

@@ -263,6 +263,25 @@ pub fn start_service(name: &str) -> bool {
     run_ok("net.exe", &["start", name]) || service_running(name)
 }
 
+// ---- local AI ----
+
+/// Models Ollama holds in memory now. Through its own CLI, so Rustle keeps no network code;
+/// empty when Ollama is not installed or its server is not running.
+pub fn ollama_loaded() -> Vec<crate::engine::games::LoadedModel> {
+    match run("ollama", &["ps"]) {
+        Some(o) if o.status.success() => {
+            crate::engine::games::parse_ollama_ps(&String::from_utf8_lossy(&o.stdout))
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Unload a model from VRAM and RAM (measured: 70 ms for 1.7 GB). Ollama loads it again by
+/// itself on the next request.
+pub fn ollama_stop(model: &str) -> bool {
+    run_ok("ollama", &["stop", model])
+}
+
 // ---- power ----
 
 pub fn active_power_plan() -> Option<String> {
@@ -419,6 +438,44 @@ pub fn message_box(text: &str, title: &str, flags: u32) -> i32 {
 }
 
 /// Whether a top-level window with exactly this title exists.
+/// Rustle's own window: titled like it and run by a Rustle exe, so an Explorer folder that
+/// happens to be called "Rustle" is never taken for it. 0 when none is open.
+pub fn rustle_window() -> HWND {
+    let title = wide(crate::ui::WINDOW_TITLE);
+    let mut hwnd = 0;
+    loop {
+        hwnd = unsafe { FindWindowExW(0, hwnd, std::ptr::null(), title.as_ptr()) };
+        if hwnd == 0 {
+            return 0;
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        let exe = super::process::image_path(pid).unwrap_or_default();
+        let name = exe
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if name.starts_with("rustle") && name.ends_with(".exe") {
+            return hwnd;
+        }
+    }
+}
+
+/// Close Rustle's window and wait (up to 10 s) for it to go. False if none was open.
+pub fn close_rustle_window() -> bool {
+    let hwnd = rustle_window();
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(10) && rustle_window() != 0 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    true
+}
+
 pub fn window_open(title: &str) -> bool {
     unsafe { FindWindowW(std::ptr::null(), wide(title).as_ptr()) != 0 }
 }
@@ -494,6 +551,20 @@ mod tests {
         assert_eq!(sticky_without_shortcut(0x1A), None);
     }
 
+    /// Manual, needs Ollama with a model loaded (`ollama run qwen3:1.7b "ok"`):
+    /// `cargo test ollama_unloads_what_it_lists -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn ollama_unloads_what_it_lists() {
+        let models = ollama_loaded();
+        println!("loaded: {models:?}");
+        assert!(!models.is_empty(), "load a model first");
+        for m in &models {
+            assert!(ollama_stop(&m.name), "could not unload {}", m.name);
+        }
+        assert!(ollama_loaded().is_empty(), "everything unloaded");
+    }
+
     #[test]
     fn reads_service_dependencies_from_the_registry() {
         let deps = service_dependencies();
@@ -509,6 +580,16 @@ mod tests {
                 .all(|(_, d)| d.iter().all(|x| !x.starts_with('+'))),
             "load-order groups are left out"
         );
+    }
+
+    /// Manual: open a window first (`RUSTLE_NO_ELEVATE=1 target\release\Rustle.exe`), then
+    /// `cargo test closes_the_rustle_window -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn closes_the_rustle_window() {
+        assert_ne!(rustle_window(), 0, "open a Rustle window first");
+        assert!(close_rustle_window());
+        assert_eq!(rustle_window(), 0, "gone");
     }
 
     #[test]

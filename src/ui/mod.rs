@@ -58,6 +58,13 @@ pub enum Msg {
 }
 
 pub struct App {
+    /// update.json and update-progress.json, read every 2 s; "Later" hides the banner.
+    update: (
+        crate::engine::update::UpdateState,
+        crate::engine::update::Progress,
+        Instant,
+        bool,
+    ),
     page: Page,
     cfg: Config,
     status: Option<Status>,
@@ -201,6 +208,12 @@ impl App {
             });
         }
         App {
+            update: (
+                crate::sys::update::load_state(),
+                crate::sys::update::load_progress(),
+                Instant::now(),
+                false,
+            ),
             // RUSTLE_PAGE=memory|debloat|settings|lists opens on that page (handy for screenshots).
             page: match std::env::var("RUSTLE_PAGE").unwrap_or_default().as_str() {
                 "memory" => Page::Memory,
@@ -492,7 +505,7 @@ impl App {
             self.page = Page::Settings;
         }
         ui.add_space(10.0);
-        self.freed_card(ui);
+        self.held_card(ui);
     }
 
     fn nav(&mut self, ui: &mut Ui, page: Page, icon: Icon, label: &str, trail: &str) {
@@ -647,8 +660,9 @@ impl App {
         }
     }
 
-    fn freed_card(&mut self, ui: &mut Ui) {
-        let today = self.live_status().map(|s| s.freed_today_mb).unwrap_or(0.0);
+    fn held_card(&mut self, ui: &mut Ui) {
+        // a snapshot that can never pass the PC's RAM, unlike the old "freed today" sum
+        let now = self.live_status().map(|s| s.held_back_mb).unwrap_or(0.0);
         if self.status_at.elapsed() < Duration::from_millis(50) {
             self.history = History::load();
         }
@@ -660,12 +674,12 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 {
-                    eyebrow(ui, "Freed today");
+                    eyebrow(ui, "Held back from idle apps");
                     ui.horizontal(|ui| {
-                        let (v, u) = if today >= 1024.0 {
-                            (format!("{:.1}", today / 1024.0), "GB")
+                        let (v, u) = if now >= 1024.0 {
+                            (format!("{:.1}", now / 1024.0), "GB")
                         } else {
-                            (format!("{today:.0}"), "MB")
+                            (format!("{now:.0}"), "MB")
                         };
                         big_number(ui, &v, u, 26.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
@@ -675,7 +689,7 @@ impl App {
                                 .iter()
                                 .rev()
                                 .take(7)
-                                .map(|d| d.freed_mb)
+                                .map(|d| d.peak_held_mb)
                                 .collect();
                             bars(ui, &days);
                         });
@@ -693,7 +707,7 @@ fn group_label(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
 }
 
-/// Last seven days of freed memory, newest on the right.
+/// Each of the last seven days' most held back at once, newest on the right.
 fn bars(ui: &mut Ui, newest_first: &[f64]) {
     let (rect, _) = ui.allocate_exact_size(vec2(52.0, 26.0), Sense::hover());
     let max = newest_first.iter().copied().fold(1.0, f64::max);
@@ -852,15 +866,20 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| match self.page {
-                        Page::Overview => overview::show(self, ui),
-                        Page::Memory => memory::show(self, ui),
-                        Page::Disk => disk::show(self, ui),
-                        Page::Clean => clean::show(self, ui),
-                        Page::Startup => startup::show(self, ui),
-                        Page::Debloat => debloat::show(self, ui),
-                        Page::Settings | Page::Lists => settings::show(self, ui),
-                        Page::Welcome => welcome::show(self, ui),
+                    .show(ui, |ui| {
+                        if self.page != Page::Welcome {
+                            self.update_banner(ui);
+                        }
+                        match self.page {
+                            Page::Overview => overview::show(self, ui),
+                            Page::Memory => memory::show(self, ui),
+                            Page::Disk => disk::show(self, ui),
+                            Page::Clean => clean::show(self, ui),
+                            Page::Startup => startup::show(self, ui),
+                            Page::Debloat => debloat::show(self, ui),
+                            Page::Settings | Page::Lists => settings::show(self, ui),
+                            Page::Welcome => welcome::show(self, ui),
+                        }
                     });
             });
 
@@ -878,6 +897,98 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// One line when a newer Rustle is out: what's new and Update now. While it installs, the
+    /// step it is on; if it stopped, why, and Try again. "Later" hides it until next time.
+    fn update_banner(&mut self, ui: &mut Ui) {
+        if self.update.2.elapsed() > Duration::from_secs(2) {
+            self.update.0 = crate::sys::update::load_state();
+            self.update.1 = crate::sys::update::load_progress();
+            self.update.2 = Instant::now();
+        }
+        let ours = env!("CARGO_PKG_VERSION");
+        let Some(r) = self.update.0.available(ours).cloned() else {
+            return;
+        };
+        let p = &self.update.1;
+        let this = p.version == r.version;
+        // a step older than 15 min is a run that died, not one still going
+        let fresh = crate::engine::status::unix_now().saturating_sub(p.at) < 900;
+        let busy = this && fresh && !p.step.is_empty();
+        let failed = this && !p.error.is_empty();
+        if self.update.3 && !busy && !failed {
+            return;
+        }
+        let (step, error) = (p.step.clone(), p.error.clone());
+        egui::Frame::new()
+            .fill(SURFACE)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(12)
+            .inner_margin(Margin::symmetric(16, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                // one 36 px row (the buttons' height): dot, title and what's new on its centre line
+                let row = vec2(ui.available_width(), 36.0);
+                ui.allocate_ui_with_layout(
+                    row,
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                        ui.painter().circle_filled(
+                            dot.center(),
+                            4.0,
+                            if failed { WARN } else { ACCENT },
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("Rustle {} is ready", r.version))
+                                .family(medium())
+                                .color(TEXT),
+                        );
+                        let line = if busy {
+                            format!("{step}…")
+                        } else if failed {
+                            error.clone()
+                        } else {
+                            r.notes.join(" · ")
+                        };
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if busy {
+                                ui.add(egui::Spinner::new().size(16.0).color(DIM));
+                            } else {
+                                let label = if failed { "Try again" } else { "Update now" };
+                                if button(ui, label, Tone::Primary, true).clicked() {
+                                    crate::sys::update::start();
+                                    self.update.2 = Instant::now() - Duration::from_secs(3);
+                                }
+                                if !failed && button(ui, "Later", Tone::Quiet, true).clicked() {
+                                    self.update.3 = true;
+                                }
+                            }
+                            ui.add_space(8.0);
+                            // what's new takes the room left, cut to one line
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(dim(line).color(if failed {
+                                            WARN
+                                        } else {
+                                            DIM
+                                        }))
+                                        .truncate(),
+                                    );
+                                },
+                            );
+                        });
+                    },
+                );
+            });
+        ui.add_space(14.0);
+        if busy {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
     /// Follow boost.json: a new switch opens the card, later writes tick its steps off.
     fn follow_boost(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);

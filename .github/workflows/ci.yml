@@ -38,9 +38,20 @@ jobs:
           name: Rustle
           path: target/release/Rustle.exe
 
+      # Rustle's update banner shows the first bullets of the release notes: take them from
+      # this version's CHANGELOG section.
+      - name: Release notes from CHANGELOG
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '$0 ~ "^## "v" " {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          test -s notes.md || echo "Rustle $v" > notes.md
+
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: target/release/Rustle.exe
+          body_path: notes.md
           generate_release_notes: true

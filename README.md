@@ -42,11 +42,16 @@ or it starts working again, everything returns to normal in about a second.
 
 - **Always on, zero setup.** Rustle starts with Windows and watches from the tray, using about 2 MB
   of private memory. The window opens on demand; closing it frees its memory.
+- **The tray tells you what is going on.** Hover it for the mode, what rests, what is held back and
+  free RAM; right-click to wake a resting app, optimize RAM or switch game mode.
+- **Updates in one click.** A new version shows up in the tray, a one-time notice and the window;
+  Update now downloads, checks and installs it, then restarts Rustle by itself.
 - **Game mode turns itself on.** When a game from Steam, Epic, Riot, Xbox, Roblox, GOG, EA or Ubisoft
   starts, or an app fills the screen for a while, Rustle frees memory from every other process,
   closes updaters and helpers, pauses nine background services (Search indexing, SysMain, the print
   spooler and others), switches to its own power plan with every CPU core awake (plugged in only),
-  turns off the Sticky Keys shortcut and gives the game High priority. A card shows each step as it
+  turns off the Sticky Keys shortcut, unloads the local AI models Ollama keeps in graphics memory
+  and gives the game High priority. A card shows each step as it
   really finishes and ends on the measured result. Two minutes after the game closes, everything comes
   back. The tray icon turns amber while it is on, and you can switch it by hand any time.
 - **Three rest levels.** *Light* lowers an idle app's priority and keeps its memory (instant to switch
@@ -65,9 +70,11 @@ or it starts working again, everything returns to normal in about a second.
 - **See where RAM goes.** Memory has two shelves: apps that are awake, and apps Rustle has put to rest.
   Rest one and it slides down while its bar shrinks to what it really gave back. **Optimize RAM**
   frees memory from every process except your game and the app in front, then shows what it got.
-- **Numbers that are real.** "Freed today", every Rest and Trim, and Optimize RAM are measured as the
-  change in memory, not a sum of guesses. If something could not be done, Rustle says why.
-  History is kept for 90 days.
+- **Numbers that are real.** Every Rest, Trim and Optimize RAM is measured as the change in memory,
+  and Optimize RAM also says how much the apps took back two minutes later. The Memory page shows
+  what resting apps are held back from right now, a number that can never be more than your RAM;
+  Rustle never adds up "freed" memory, because the same memory gets trimmed again and again. If
+  something could not be done, Rustle says why. History is kept for 90 days.
 - **Idle language servers go home.** Resting agent sessions can close their tsserver and other language
   servers, which often hold 300 MB or more each. They restart by themselves the next time they are needed.
 - **A map of your disk.** Disk shows a drive as solid blocks sized by space, with free space wrapped
@@ -150,6 +157,7 @@ Command-line roles of the same executable:
 | `Rustle.exe --watch` | Starts the background watcher in the tray |
 | `Rustle.exe --restore` | Stops the watcher and puts everything back |
 | `Rustle.exe --uninstall` | The farewell window: puts everything back and removes Rustle |
+| `Rustle.exe --agent-event` | Run by Claude Code's hooks (when switched on): tells the watcher what an agent does |
 
 A build from `target\` never installs itself. For UI work, `RUSTLE_NO_ELEVATE=1` opens the window
 without admin rights (system changes will fail), `RUSTLE_PAGE=memory|disk|debloat|settings|lists`
@@ -169,7 +177,7 @@ src/
     units.rs       groups the process tree into worker units        (pure, tested)
     brain.rs       rest / wake / trim policy and rest levels         (pure, tested)
     games.rs       game detection and game mode on/off               (pure, tested)
-    history.rs     freed memory, rests and game sessions over time   (pure, tested)
+    history.rs     memory held back, rests and game sessions over time   (pure, tested)
     ram.rs         memory caps for resting apps, click results       (pure, tested)
     disk.rs        disk tree, blocks, saved scans, navigation        (pure, tested)
     clean.rs       clean-up tiers and the blocklist                  (pure, tested)
@@ -201,7 +209,7 @@ Everything Rustle writes lives in `%APPDATA%\Rustle\`:
 - `config.toml`: your settings and lists
 - `session.json`: what Rustle changed right now (deleted on restore)
 - `status.json`: live state for the window
-- `history.json`: freed memory, rests and game sessions, 90 days
+- `history.json`: memory held back, rests and game sessions, 90 days
 - `tab-sleep-backup.json`: browser policy values from before tab sleep was turned on
 - `commands\`: requests from the window, picked up by the watcher at once
 - `boost.json`: the steps of the last game mode switch, for the card
@@ -224,6 +232,13 @@ them, so removing Rustle does not undo them on its own.
 their terminal; nothing they were doing is lost. In game mode only updaters and helpers on your
 "closed in game mode" list are closed, and they reopen after.
 
+**What if Claude Code is waiting on a `/loop`, a background task or a subagent?** It uses almost no
+CPU then, so by CPU alone it looks idle. Switch on **Settings → Let Claude Code tell Rustle when it
+waits**: Rustle adds its hooks to `~/.claude/settings.json` (backed up first, your own hooks stay) and
+freezes a Claude Code session only when it is waiting for you with nothing pending (sessions started
+after you switch it on; Claude Code reads its hooks when a session starts). Switching it off, or
+uninstalling Rustle, takes exactly Rustle's entries out again.
+
 **Will switching back to a trimmed app be slow?** About a second while Windows pages it back in.
 On the Light level nothing is trimmed until memory actually runs short.
 
@@ -233,7 +248,11 @@ tab sleep is one. Turn tab sleep off in Settings and the message goes away.
 **Does it turn off Windows Defender?** No. The Debloat tab can add your game folders to Defender's
 exclusions, so scans do not slow down game loading. Protection stays on.
 
-**Does it phone home?** No. There is no network code in Rustle at all.
+**Does it phone home?** No. Once a day Rustle asks GitHub whether a newer version is out
+(Settings can turn this off); nothing about your PC is sent. Updating is always your click: Rustle
+downloads the new exe from its GitHub releases, checks it against GitHub's SHA-256 digest, and
+installs it once you are out of game mode. It uses Windows' own `curl.exe`; there is no other
+network code and no telemetry.
 
 ## License
 

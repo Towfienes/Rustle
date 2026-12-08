@@ -68,10 +68,9 @@ pub struct Status {
     /// When game mode started (unix seconds), 0 in Everyday.
     #[serde(default)]
     pub game_since: u64,
+    /// Memory resting apps' RAM caps keep out right now (MB): `ram::held_back`.
     #[serde(default)]
-    pub freed_today_mb: f64,
-    #[serde(default)]
-    pub freed_week_mb: f64,
+    pub held_back_mb: f64,
     #[serde(default)]
     pub tab_sleep: bool,
     /// System CPU and RAM use, one point a minute for the last 24 h, oldest first (0-100).
@@ -153,6 +152,9 @@ pub struct Touched {
     /// Held to a RAM cap while resting: the (min, max) limits it had before, to put back.
     #[serde(default)]
     pub ws_cap: Option<(u64, u64)>,
+    /// Bytes it held when it was capped, to show what the cap keeps out.
+    #[serde(default)]
+    pub held: u64,
 }
 
 /// What gaming mode changed, saved as it goes so a crash or reboot can still be undone.
@@ -192,6 +194,58 @@ impl SessionFile {
         self.touched.retain(|t| alive(t.pid));
         before - self.touched.len()
     }
+}
+
+/// What the tray icon says when hovered.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrayView {
+    /// The game in front while in game mode.
+    pub game: Option<String>,
+    pub resting: usize,
+    pub held_mb: f64,
+    pub free_gb: f64,
+    pub total_gb: f64,
+    /// A newer version that is ready to install.
+    pub update: Option<String>,
+}
+
+/// Three short lines (Windows shows up to 127 characters):
+/// "Rustle · Everyday / 3 apps resting · 1.2 GB held back / Free RAM 4.1 of 15 GB".
+pub fn tray_tip(v: &TrayView) -> String {
+    let apps = match v.resting {
+        0 => "Nothing resting".to_string(),
+        1 => "1 app resting".to_string(),
+        n => format!("{n} apps resting"),
+    };
+    let mut lines = match &v.game {
+        Some(game) => {
+            let game: String = game.chars().take(24).collect();
+            vec![
+                format!("Rustle · Game mode ({game})"),
+                format!("Free RAM {:.1} GB · {}", v.free_gb, apps.to_lowercase()),
+            ]
+        }
+        None => {
+            let mut second = apps;
+            if v.held_mb >= 1024.0 {
+                second.push_str(&format!(" · {:.1} GB held back", v.held_mb / 1024.0));
+            } else if v.held_mb >= 50.0 {
+                second.push_str(&format!(" · {:.0} MB held back", v.held_mb));
+            }
+            vec![
+                "Rustle · Everyday".to_string(),
+                second,
+                format!("Free RAM {:.1} of {:.0} GB", v.free_gb, v.total_gb),
+            ]
+        }
+    };
+    if let Some(u) = &v.update {
+        lines.push(format!("Version {u} is ready"));
+    }
+    lines.join(
+        "
+",
+    )
 }
 
 pub fn write_atomic(path: &std::path::Path, text: &str) {
@@ -295,6 +349,49 @@ impl BoostReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_tip_says_the_state_in_three_short_lines() {
+        let mut v = TrayView {
+            resting: 3,
+            held_mb: 1228.8,
+            free_gb: 4.06,
+            total_gb: 15.4,
+            ..Default::default()
+        };
+        assert_eq!(
+            tray_tip(&v),
+            "Rustle · Everyday
+3 apps resting · 1.2 GB held back
+Free RAM 4.1 of 15 GB"
+        );
+        v.resting = 1;
+        v.held_mb = 539.0;
+        assert!(tray_tip(&v).contains(
+            "
+1 app resting · 539 MB held back
+"
+        ));
+        v.resting = 0;
+        v.held_mb = 0.0;
+        assert!(tray_tip(&v).contains(
+            "
+Nothing resting
+"
+        ));
+        v.game = Some("Minecraft".into());
+        v.resting = 6;
+        v.free_gb = 2.3;
+        v.update = Some("0.8.0".into());
+        assert_eq!(
+            tray_tip(&v),
+            "Rustle · Game mode (Minecraft)
+Free RAM 2.3 GB · 6 apps resting
+Version 0.8.0 is ready"
+        );
+        v.game = Some("A game with a very long window title indeed".into());
+        assert!(tray_tip(&v).chars().count() < 128);
+    }
     use std::time::Duration;
 
     #[test]

@@ -3,6 +3,34 @@
 Rustle is in **beta**: it has been used daily on one Windows 11 PC. Reports from other PCs are
 welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/choose).
 
+## 0.8.0 (2026-12-08)
+
+- **Updates in one click.** Once a day Rustle asks GitHub whether a newer version is out (Settings
+  can turn this off; nothing about your PC is sent). A new version shows up once as a notice, as a
+  dot on the tray icon and as a line in the window. Update now downloads it, checks it against
+  GitHub's SHA-256 digest, waits until you are out of game mode, and restarts Rustle by itself.
+- **A tray that tells you more.** Hover it: mode, how many apps rest, what they are held back from,
+  and free RAM. Right-click: wake a resting app, optimize RAM now, switch game mode, or update.
+- Quit in the tray closes the window too.
+- Installing over a version whose window is still open no longer stops halfway.
+
+## 0.7.2 (2026-12-07)
+
+With fixes and a feature from bminhnemhoi, Rustle's first outside contributor.
+
+- **Honest memory numbers.** "Freed today" added up every trim, so the same memory trimmed again
+  and again showed 29.5 GB on a 15 GB laptop. The Memory page now shows what idle apps are held
+  back from right now, which can never be more than your RAM; history keeps each day's high, and
+  a game session reports the lowest free RAM it had (#4).
+- **Local AI hands its graphics memory to the game.** Game mode unloads the models Ollama keeps
+  in VRAM for 5 minutes after use (1.7 GB back in 70 ms on a 6 GB laptop GPU). Nothing happens
+  without Ollama; Settings can turn it off (#11).
+- Game mode starts again the services that stopping another one took down with it (#9), and in
+  game, Optimize RAM under the floor waits longer while passes give little back (#10).
+- A dev server or watcher idling under an agent no longer keeps it awake forever (#8), and an
+  MCP server is never closed as an idle language server (#7).
+- Disk refuses files inside other accounts, not only their top folder (#6).
+
 ## 0.7.1 (2026-12-07)
 
 - **The window costs far less CPU.** On this laptop the graphics driver ignored vsync, so while

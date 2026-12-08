@@ -257,6 +257,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         );
         changed |= row(
             ui,
+            "Let Claude Code tell Rustle when it waits",
+            "Adds Rustle's hooks to ~/.claude/settings.json (backed up first; your own hooks stay). An agent is then frozen only when it waits for you with no background task or scheduled /loop pending. Off: Rustle decides by CPU.",
+            &mut c.claude_hooks,
+        );
+        changed |= row(
+            ui,
+            "Unload local AI models",
+            "Ollama keeps a model in graphics memory for 5 minutes after you use it. A game started then gets it back; the model loads again on your next question.",
+            &mut c.unload_local_ai,
+        );
+        changed |= row(
+            ui,
             "Trim background apps at start",
             "The instant boost: every process that is not a worker, game or protected gives back its RAM.",
             &mut c.trim_background_on_start,
@@ -300,6 +312,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 c.start_with_windows = before_auto;
             }
         }
+        changed |= row(
+            ui,
+            "Check for updates",
+            "Once a day Rustle asks GitHub whether a newer version is out. Nothing about your PC is sent; updating is always your click.",
+            &mut c.check_updates,
+        );
         let before = c.skip_uac;
         if row(
             ui,

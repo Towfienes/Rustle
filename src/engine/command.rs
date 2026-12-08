@@ -24,6 +24,12 @@ pub enum Command {
     OptimizeRam,
     TabSleep(bool),
     Reload,
+    /// A Claude Code hook fired (`Rustle.exe --agent-event`): the agent process it belongs
+    /// to (the nearest one above the hook) as (pid, creation time), and what happened.
+    AgentEvent {
+        pids: Vec<(u32, u64)>,
+        event: super::hooks::HookEvent,
+    },
 }
 
 fn dir() -> std::path::PathBuf {
@@ -73,6 +79,10 @@ mod tests {
             Command::SetLevel(RestLevel::Deep),
             Command::Rest("claude #12".into()),
             Command::TabSleep(true),
+            Command::AgentEvent {
+                pids: vec![(42, 133_900_000_000_000_000)],
+                event: crate::engine::hooks::HookEvent::Stop { pending: true },
+            },
         ] {
             let back: Command = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
             assert_eq!(back, c);

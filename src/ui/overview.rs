@@ -842,7 +842,7 @@ fn side_column(app: &mut App, ui: &mut Ui, st: Option<&Status>) {
             .filter(|s| crate::engine::status::unix_now().saturating_sub(s.ended) < 7 * 86400)
             .count();
         for (k, v) in [
-            ("Memory handed back", fmt_mb(week.freed_mb)),
+            ("Most held back at once", fmt_mb(week.peak_held_mb)),
             ("Apps rested", week.rests.to_string()),
             ("Game sessions", sessions.to_string()),
         ] {

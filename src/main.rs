@@ -7,6 +7,8 @@
 //!   Rustle.exe --watch    gaming mode: tray icon + watcher, a few MB
 //!   Rustle.exe --restore  end gaming mode from a script or shortcut
 //!   Rustle.exe --uninstall  the farewell window (Windows' "Installed apps" runs this)
+//!   Rustle.exe --agent-event  run by a Claude Code hook: tells the watcher what the agent does
+//!   Rustle.exe --update     download, check and install the newer version GitHub offers
 //!
 //! Run from anywhere else (a download), it first installs itself to
 //! %LOCALAPPDATA%\Programs\Rustle and lists itself in "Installed apps".
@@ -115,6 +117,17 @@ fn claim_window(dev: bool) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Started by a Claude Code hook: hand the event to the watcher and leave at once. Never
+    // installs, elevates or opens anything.
+    if args.iter().any(|a| a == engine::hooks::HOOK_ARG) {
+        sys::claude::run_agent_event();
+        return;
+    }
+    // started by the watcher or the window, so already elevated; never through the task
+    if args.iter().any(|a| a == engine::install::UPDATE_ARG) {
+        sys::update::run();
+        return;
+    }
     let mode = if args.iter().any(|a| a == "--from-task") {
         take_launch_mode()
     } else {

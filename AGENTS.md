@@ -30,8 +30,11 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   when a detected game has been in front (lists, launcher library folders, or a fullscreen window
   without a title bar: maximized windows are not fullscreen), and off `game_gone_prompt_secs` (120)
   after the last game closes. The window talks to the watcher through `engine::command` files + event.
-- "Freed" numbers are measured as the change in system free RAM after a trim or purge, never summed
-  per process. The window samples processes/GPU only while open (`ui/monitor.rs`); pdh stays out of
+- Memory numbers are snapshots, never running sums (issue #4: "Freed today 29.5 GB" on a 15 GB PC,
+  because the same pages were trimmed again and again). One trim or Optimize RAM is measured as the
+  change in system free RAM; the Memory card shows what resting apps' caps keep out right now
+  (`ram::held_back`, from `Touched::held`), history keeps each day's high (`Day::peak_held_mb`), and
+  a game session keeps its lowest free RAM. Next idea from #4: the game's hard faults/s. The window samples processes/GPU only while open (`ui/monitor.rs`); pdh stays out of
   the watcher.
 - Tab sleep writes HKCU browser policies (Chrome/Edge/Brave) after backing up the old values; unverified
   whether Chrome honours them on a non-domain PC (check chrome://policy).
@@ -51,6 +54,17 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   is never suggested but may be switched by hand. Learned when the "helper" heuristic took GHelper.
 - Debloat presets (WinUtil-based) only add switches and never touch startup apps or services;
   Apply makes a restore point first (Windows allows one a day; failure is reported, not fatal).
+- Claude Code hooks (`engine::hooks`, `sys::claude`; Settings switch `claude_hooks`, off by default,
+  agreed in #2): Rustle adds async, shell-less entries (`Rustle.exe --agent-event`) for
+  UserPromptSubmit, Stop, SubagentStart/Stop, Notification `idle_prompt` and SessionEnd to
+  `~/.claude/settings.json` (or `%CLAUDE_CONFIG_DIR%`), backing the file up to
+  `claude-settings-backup.json` first; only entries whose exe is Rustle.exe with that one argument are
+  ever touched, so off (and uninstall, always) gives the user's file back byte for byte (keys keep
+  their order: serde_json `preserve_order`). The hook finds its agent as the nearest agent-named
+  ancestor (a `claude -p` under another claude is its own session). With hooks, an agent is frozen
+  only after `idle_prompt` with the last Stop's `background_tasks` and `session_crons` empty; a turn
+  or subagent counts as working (15 min without word: CPU again); hooks silent 6 h, or no hooks:
+  CPU decides as before. Verified end to end with Claude Code 2.1.337 (`claude -p` in a temp project).
 - Resting agents sleep: their root process is suspended, only when its console host is known
   (recorded in session.json first). While any agent sleeps the watcher polls that console's CPU
   cycles every 0.5 s and thaws the agent on typing: one burst over 1 M cycles, or work in two
@@ -61,7 +75,8 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   every process but games, `keep_in_ram` and Rustle (`Session::optimize_ram`, also the
   Optimize RAM button and, in game, under the floor every 2 min, backing off to 16 min while passes free under 0.2 GB: `ram::pressure_wait`); `GAME_SERVICES` (Cortex's list
   minus wlidsvc, NgcSvc, VaultSvc); power plan "Rustle Game" (`system::GAME_PLAN`, no core
-  parking, CPU min 100%) on AC only; Sticky Keys shortcut off. Every switch writes
+  parking, CPU min 100%) on AC only; Sticky Keys shortcut off; Ollama models unloaded through its CLI
+  (`ollama ps` / `ollama stop`, no network code; measured 1.7 GB of VRAM back in 70 ms). Every switch writes
   `boost.json` step by step and the window's card (`ui/boost.rs`) follows it.
 - Config has a `version`; `Config::upgrade` moves old saved configs forward once, keeping edits.
 - Disk can delete ticked blocks (Recycle Bin or for good; "don't ask again" lives in Settings).
@@ -109,7 +124,15 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 - License: MIT (the user chose it over GPL: anyone may take and share the code). Every .rs file starts
   with the SPDX line and "Copyright (C) 2026 Lamng Ngo"; keep it on new files. Settings > About shows it.
 - Tests must not write to the user's data folder (`sys::clean::log` goes to temp under `cfg(test)`).
-- No network code. No telemetry.
+- Network: only the update check (once a day, `check_updates`, GitHub Releases API) and the download
+  the user clicks, both through System32 `curl.exe` (`sys/update.rs`); no HTTP code, no telemetry.
+  The download URL must pass `update::trusted_url` (this repo's releases) and match GitHub's asset
+  `digest` (SHA-256 by CNG `BCryptHash`). `Rustle.exe --update` waits out game mode, closes the window
+  (WM_CLOSE) and starts the new exe, which installs itself; the window then restarts the watcher.
+  CI puts the version's CHANGELOG section in the release body; the banner shows its bold leads.
+- Tray: tooltip from `status::tray_tip` (3 lines), menu lists up to 8 resting apps (click wakes),
+  Optimize RAM now, Game mode, Update to X; a light dot on the coin means an update is ready
+  (`art::with_update_dot`). One toast per version, never in game (`UpdateState::toast`).
 - Named Lullaram before 0.1.0; `config::data_dir` moves `%APPDATA%\Lullaram` to `Rustle` once.
 - Brand "Patina" (Figma page "Rustle v2"): graphite surfaces, copper = working/primary, verdigris =
   resting, amber = game, Inter embedded (OFL). Mark: a copper coin stamped with a leaf holding a sleeping

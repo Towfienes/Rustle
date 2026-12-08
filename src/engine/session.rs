@@ -101,7 +101,8 @@ struct Trimmed {
 struct GameRun {
     name: String,
     started: u64,
-    freed_mb: f64,
+    /// The lowest free RAM seen while it ran.
+    min_free_gb: f64,
 }
 
 /// What the tray should tell the user after a tick.
@@ -131,8 +132,6 @@ pub struct Session {
     /// java processes and whether their command line is Minecraft's (read once each).
     minecraft: HashMap<u32, bool>,
     history: History,
-    /// Free RAM (GB) just before a trim or purge; the next tick measures what it gave back.
-    freed_baseline: Option<f64>,
     log: VecDeque<String>,
     /// Per-minute CPU/RAM history and the running minute's samples.
     cpu_hist: VecDeque<u8>,
@@ -156,6 +155,8 @@ pub struct Session {
     regrow: super::ram::Regrow,
     /// What the last Optimize RAM trimmed, looked at again two minutes later.
     regrow_check: Option<(Instant, Vec<Trimmed>)>,
+    /// What Claude Code's hooks said about each agent process, by (pid, creation time).
+    hooks: HashMap<(u32, u64), super::hooks::AgentHook>,
     /// What the last Rest / Trim / Wake clicks did, for the window to answer each click.
     actions: VecDeque<super::ram::ActionResult>,
 }
@@ -228,7 +229,6 @@ impl Session {
             paths: HashMap::new(),
             minecraft: HashMap::new(),
             history: History::load(),
-            freed_baseline: None,
             log: VecDeque::new(),
             cpu_hist: VecDeque::new(),
             ram_hist: VecDeque::new(),
@@ -245,6 +245,7 @@ impl Session {
             optimized: None,
             regrow: super::ram::Regrow::default(),
             regrow_check: None,
+            hooks: HashMap::new(),
             actions: VecDeque::new(),
             cfg,
         };
@@ -276,6 +277,7 @@ impl Session {
         if s.cfg.tab_sleep && !browsers::is_on() {
             browsers::enable(&s.cfg.never_sleep_sites);
         }
+        s.sync_claude_hooks();
         s.note(format!(
             "Watching. {} level, free RAM {:.1} GB.",
             s.brain.level.label(),
@@ -297,6 +299,7 @@ impl Session {
                 "Pause services games don't need",
                 "Power plan",
                 "Sticky Keys shortcut",
+                "Free graphics memory from local AI",
                 "Clean RAM",
             ],
         );
@@ -305,7 +308,7 @@ impl Session {
         self.game = Some(GameRun {
             name: name.to_string(),
             started: unix_now(),
-            freed_mb: 0.0,
+            min_free_gb: self.free_at_start_gb,
         });
         // a new game starts with passes every 2 minutes again
         self.pressure_wait = super::ram::PRESSURE_EVERY_SECS;
@@ -474,13 +477,33 @@ impl Session {
             report.mark(4, StepState::Skipped, "Already off");
         }
 
-        // 5. Clean RAM: every process but the game hands its memory back; what it needs it
+        // 5. Local AI models (Ollama) hand their VRAM to the game; nothing to put back, Ollama
+        // loads a model again on its next request.
+        if self.cfg.unload_local_ai {
+            let models = system::ollama_loaded();
+            let unloaded: Vec<String> = models
+                .iter()
+                .filter(|m| system::ollama_stop(&m.name))
+                .map(|m| format!("{} ({})", m.name, m.size))
+                .collect();
+            if unloaded.is_empty() {
+                report.mark(5, StepState::Skipped, "No local AI model loaded");
+            } else {
+                items += unloaded.len();
+                self.note(format!("Unloaded local AI: {}", unloaded.join(", ")));
+                report.mark(5, StepState::Done, unloaded.join(", "));
+            }
+        } else {
+            report.mark(5, StepState::Skipped, "Off in Settings");
+        }
+
+        // 6. Clean RAM: every process but the game hands its memory back; what it needs it
         // pulls back in, the rest stays out (game boosters do exactly this).
         if self.cfg.trim_background_on_start {
             self.optimize_ram();
             match &self.optimized {
                 Some(o) => report.mark(
-                    5,
+                    6,
                     StepState::Done,
                     format!(
                         "{} apps · +{:.1} GB free",
@@ -488,10 +511,10 @@ impl Session {
                         (o.after_gb - o.before_gb).max(0.0)
                     ),
                 ),
-                None => report.mark(5, StepState::Skipped, ""),
+                None => report.mark(6, StepState::Skipped, ""),
             }
         } else {
-            report.mark(5, StepState::Skipped, "Off in Settings");
+            report.mark(6, StepState::Skipped, "Off in Settings");
         }
 
         let after = memory::info().free_gb;
@@ -581,12 +604,6 @@ impl Session {
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
         let after = memory::info().free_gb;
-        let freed = (after - before).max(0.0);
-        self.history
-            .add_freed(&system::local_date(), freed * 1024.0);
-        if let Some(g) = &mut self.game {
-            g.freed_mb += freed * 1024.0;
-        }
         self.last_optimize = Some(Instant::now());
         self.optimized = Some(Optimized {
             at: unix_now(),
@@ -797,9 +814,8 @@ impl Session {
                 let ended = unix_now();
                 let mins = ended.saturating_sub(g.started) / 60;
                 let text = format!(
-                    "{} for {mins} min. Rustle handed back {:.1} GB.",
-                    g.name,
-                    g.freed_mb / 1024.0
+                    "{} for {mins} min. Free RAM never fell under {:.1} GB.",
+                    g.name, g.min_free_gb
                 );
                 self.history.add_session(
                     &system::local_date(),
@@ -807,7 +823,7 @@ impl Session {
                         game: g.name,
                         started: g.started,
                         ended,
-                        freed_mb: g.freed_mb,
+                        min_free_mb: g.min_free_gb * 1024.0,
                     },
                 );
                 self.history.save();
@@ -887,7 +903,6 @@ impl Session {
             Command::Trim(label) => match find(self, &label) {
                 Some(k) => {
                     self.brain.force(k, Phase::Trimmed, now);
-                    self.freed_baseline.get_or_insert(memory::info().free_gb);
                     let (before, after, touched) = self.trim(k);
                     memory::flush_modified();
                     self.answer(&label, "Trimmed", before, after, touched);
@@ -901,7 +916,6 @@ impl Session {
                     .copied()
                     .filter(|k| self.brain.phase(k) == Phase::Resting)
                     .collect();
-                self.freed_baseline.get_or_insert(memory::info().free_gb);
                 for k in idle {
                     self.brain.force(k, Phase::Trimmed, now);
                     self.trim(k);
@@ -958,10 +972,73 @@ impl Session {
                 };
                 self.ctl.grace = self.cfg.game_gone_prompt_secs;
                 self.ctl.auto = self.cfg.game_mode_auto;
+                self.sync_claude_hooks();
             }
+            Command::AgentEvent { pids, event } => self.agent_event(&pids, event, now),
         }
         self.file.save();
         None
+    }
+
+    /// Add or remove Rustle's hooks in Claude Code's settings to match the switch. Also run
+    /// at start, so an exe that moved (a dev build, a reinstall) gets its path fixed.
+    fn sync_claude_hooks(&mut self) {
+        let on = self.cfg.claude_hooks;
+        match crate::sys::claude::sync(on) {
+            Ok(true) if on => {
+                self.note("Claude Code hooks added: agents tell Rustle when they wait".into())
+            }
+            Ok(true) => self.note("Claude Code hooks removed".into()),
+            Ok(false) => {}
+            Err(e) => self.note(format!("Claude Code hooks: {e}")),
+        }
+    }
+
+    /// The hooks' record for an agent root process, if its creation time still matches.
+    fn hook_of(&self, root: u32) -> Option<&super::hooks::AgentHook> {
+        let created = self.prev_cpu.get(&root)?.created;
+        self.hooks.get(&(root, created))
+    }
+
+    /// Whether the hooks let this unit be frozen: unknown (no hooks, stale) leaves it to CPU
+    /// as before; a known "not waiting for you" or "work pending" forbids it.
+    fn hooks_allow_sleep(&self, unit: &Unit, now: u64) -> bool {
+        unit.roots
+            .iter()
+            .all(|&r| self.hook_of(r).and_then(|h| h.sleep_verdict(now)) != Some(false))
+    }
+
+    /// A hook fired. Record it; an agent already resting that now waits for the user with
+    /// nothing pending goes to sleep without waiting for the next rest.
+    fn agent_event(&mut self, pids: &[(u32, u64)], event: super::hooks::HookEvent, now: u64) {
+        for &key in pids {
+            self.hooks.entry(key).or_default().apply(event, now);
+        }
+        if event != super::hooks::HookEvent::IdlePrompt {
+            return;
+        }
+        let unit = self
+            .units
+            .values()
+            .find(|u| u.roots.iter().any(|r| pids.iter().any(|(p, _)| p == r)))
+            .cloned();
+        let Some(unit) = unit else { return };
+        let resting = self.brain.phase(&unit.key) != Phase::Working;
+        let sleeps = self.cfg.workers[unit.key.group].sleeps();
+        if resting
+            && sleeps
+            && !self.consoles.contains_key(&unit.key)
+            && unit
+                .roots
+                .iter()
+                .all(|&r| self.hook_of(r).and_then(|h| h.sleep_verdict(now)) == Some(true))
+            && self.sleep_unit(&unit)
+        {
+            self.note(format!(
+                "{} waits for you: asleep until you type in its terminal",
+                unit.label
+            ));
+        }
     }
 
     fn current_game_name(&self) -> String {
@@ -1068,6 +1145,10 @@ impl Session {
                     }),
                     focused: fg.is_some_and(|f| u.pids.contains(&f)),
                     asleep: self.consoles.contains_key(&u.key),
+                    hook_working: u
+                        .roots
+                        .iter()
+                        .any(|&r| self.hook_of(r).is_some_and(|h| h.working(now))),
                     // agents' terminal UIs hum at 3-9 ms/s when idle and run ~40 when working
                     busy_cpu: self.cfg.workers[u.key.group]
                         .per_process
@@ -1080,6 +1161,13 @@ impl Session {
         self.sample_history(&mem);
         let actions = self.brain.tick(now, &samples, mem.free_gb);
         self.units = units.into_iter().map(|u| (u.key, u)).collect();
+        // hook records of agents that exited or ended their session go with them
+        // (a stale record says nothing any more: CPU decides, as without hooks)
+        self.hooks.retain(|(pid, created), h| {
+            names.contains_key(pid)
+                && self.prev_cpu.get(pid).is_none_or(|m| m.created == *created)
+                && (h.working(now) || h.sleep_verdict(now).is_some())
+        });
         // an agent that exited takes its sleep with it
         let units_now = &self.units;
         self.consoles.retain(|k, _| units_now.contains_key(k));
@@ -1100,27 +1188,13 @@ impl Session {
                 Action::Wake(k) => self.wake(k),
                 Action::Trim(k) => {
                     self.history.add_trim(&system::local_date());
-                    self.freed_baseline.get_or_insert(mem.free_gb);
                     self.trim(k);
                 }
                 Action::PurgeStandby => {
-                    self.freed_baseline.get_or_insert(mem.free_gb);
                     if memory::purge_standby() {
                         let free = memory::info().free_gb;
                         self.note(format!("Cleared standby cache ({free:.1} GB free)"));
                     }
-                }
-            }
-        }
-
-        // Measure what the last trim or purge actually gave back (system free RAM, not a sum).
-        if let Some(before) = self.freed_baseline.take() {
-            let mb = ((mem.free_gb - before) * 1024.0).max(0.0);
-            if mb > 0.0 {
-                changed = true;
-                self.history.add_freed(&system::local_date(), mb);
-                if let Some(g) = &mut self.game {
-                    g.freed_mb += mb;
                 }
             }
         }
@@ -1188,6 +1262,17 @@ impl Session {
             changed = true;
         }
 
+        // what resting apps' caps keep out now; the day keeps its high, never a sum
+        if self
+            .history
+            .note_held(&system::local_date(), self.held_back_mb())
+        {
+            changed = true;
+        }
+        if let Some(g) = &mut self.game {
+            g.min_free_gb = g.min_free_gb.min(mem.free_gb);
+        }
+
         if changed {
             self.file.save();
             self.history.save();
@@ -1241,6 +1326,7 @@ impl Session {
                 priority,
                 suspended: false,
                 ws_cap: None,
+                held: 0,
             });
         }
     }
@@ -1263,6 +1349,7 @@ impl Session {
             return;
         }
         t.ws_cap = Some(limits);
+        t.held = held;
         self.file.save();
         if !process::cap_ws(pid, super::ram::cap_for(held))
             && let Some(t) = self.file.touched.iter_mut().find(|t| t.pid == pid)
@@ -1344,14 +1431,15 @@ impl Session {
         }
         let mut extra = String::new();
         let group = &self.cfg.workers[k.group];
-        let asleep = group.sleeps() && self.sleep_unit(&unit);
+        // with hooks on, only an agent waiting for the user with nothing pending is frozen
+        let now = self.now();
+        let asleep = group.sleeps() && self.hooks_allow_sleep(&unit, now) && self.sleep_unit(&unit);
         if asleep {
             extra = ", asleep until you type in its terminal".into();
         }
         // frozen, it cannot pull its memory back: hand it over now. Pressed by hand: always,
         // and capped so it stays handed back.
         if manual || (asleep && self.brain.level != RestLevel::Light) {
-            self.freed_baseline.get_or_insert(memory::info().free_gb);
             for &(pid, ws) in &held {
                 touched |= process::trim(pid);
                 self.cap(pid, ws);
@@ -1531,6 +1619,19 @@ impl Session {
         (before, after, touched)
     }
 
+    /// Memory resting apps' RAM caps keep out right now (MB), from what each held when it
+    /// was capped. A process that is gone (working set 0) counts nothing.
+    fn held_back_mb(&self) -> f64 {
+        let caps = self
+            .file
+            .touched
+            .iter()
+            .filter(|t| t.ws_cap.is_some())
+            .map(|t| (t.held, process::working_set(t.pid)))
+            .filter(|&(_, now)| now > 0);
+        super::ram::held_back(caps) as f64 / MB
+    }
+
     fn write_status(&self, mem: memory::MemInfo, games: Vec<GameStatus>, cpu: &HashMap<u32, f64>) {
         let now = self.now();
         let mut units: Vec<UnitStatus> = self
@@ -1568,8 +1669,7 @@ impl Session {
             mode: self.ctl.mode,
             level: self.brain.level,
             game_since: self.game.as_ref().map_or(0, |g| g.started),
-            freed_today_mb: self.history.freed_on(&system::local_date()),
-            freed_week_mb: self.history.last_days(7).freed_mb,
+            held_back_mb: self.held_back_mb(),
             tab_sleep: browsers::is_on(),
             cpu_hist: self.cpu_hist.iter().copied().collect(),
             ram_hist: self.ram_hist.iter().copied().collect(),
@@ -1603,6 +1703,49 @@ impl Session {
             ..Default::default()
         }
         .save();
+    }
+
+    /// What the tray tooltip needs (the update line is the watcher's to add).
+    pub fn tray_view(&self) -> super::status::TrayView {
+        let (_, r, t) = self.phase_counts();
+        let mem = memory::info();
+        super::status::TrayView {
+            game: self.game.as_ref().map(|g| g.name.clone()),
+            resting: r + t,
+            held_mb: self.held_back_mb(),
+            free_gb: mem.free_gb,
+            total_gb: mem.total_gb,
+            update: None,
+        }
+    }
+
+    /// Resting apps for the tray menu, biggest first, at most 8: (label, menu text).
+    pub fn resting_for_menu(&self) -> Vec<(String, String)> {
+        let mut rows: Vec<(f64, String, String)> = self
+            .units
+            .values()
+            .filter(|u| self.brain.phase(&u.key) != Phase::Working)
+            .map(|u| {
+                let mb = u
+                    .pids
+                    .iter()
+                    .map(|&p| process::working_set(p) as f64)
+                    .sum::<f64>()
+                    / MB;
+                let asleep = if self.consoles.contains_key(&u.key) {
+                    ", asleep"
+                } else {
+                    ""
+                };
+                (
+                    mb,
+                    u.label.clone(),
+                    format!("{} · {mb:.0} MB{asleep}", u.label),
+                )
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        rows.into_iter().take(8).map(|(_, l, t)| (l, t)).collect()
     }
 
     pub fn phase_counts(&self) -> (usize, usize, usize) {

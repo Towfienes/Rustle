@@ -63,6 +63,8 @@ pub struct Sample {
     /// Frozen agent: its terminal (or focus) wakes it, never the CPU of what runs under it
     /// (MCP servers, a dev server); those keep running and would wake it every minute.
     pub asleep: bool,
+    /// The agent's own hooks say it is in a turn or running subagents (`engine::hooks`).
+    pub hook_working: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,7 +175,8 @@ impl Brain {
             let (root, tree) = track.mean();
             let cpu_busy = root > s.busy_cpu.unwrap_or(busy_cpu) || tree > busy_cpu * TREE_FACTOR;
             // focus and builds count at once; CPU by its 30 s average
-            let active = s.focused || (!s.asleep && (s.has_busy_marker || cpu_busy));
+            let active =
+                s.focused || (!s.asleep && (s.has_busy_marker || cpu_busy || s.hook_working));
             if active {
                 track.last_active = now;
                 if track.phase != Phase::Working {
@@ -315,7 +318,26 @@ mod tests {
             focused: false,
             busy_cpu: None,
             asleep: false,
+            hook_working: false,
         }
+    }
+
+    #[test]
+    fn an_agent_its_hooks_call_working_never_rests_on_low_cpu() {
+        // waiting on a subagent or a long tool call: the root hums at 1 ms/s
+        let mut b = Brain::new(BUSY, 3.0);
+        let waiting = |_| {
+            vec![Sample {
+                hook_working: true,
+                ..cpu(1, 1.0)
+            }]
+        };
+        let acts = run(&mut b, 0, 900, waiting, 8.0);
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(b.phase(&key(1)), Phase::Working);
+        // the turn ends (hook_working false): quiet CPU rests it as before
+        run(&mut b, 905, 1200, |_| vec![quiet(1)], 8.0);
+        assert_eq!(b.phase(&key(1)), Phase::Resting);
     }
 
     fn quiet(root: u32) -> Sample {
