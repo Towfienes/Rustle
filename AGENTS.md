@@ -113,7 +113,15 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 - License: MIT (the user chose it over GPL: anyone may take and share the code). Every .rs file starts
   with the SPDX line and "Copyright (C) 2026 Lamng Ngo"; keep it on new files. Settings > About shows it.
 - Tests must not write to the user's data folder (`sys::clean::log` goes to temp under `cfg(test)`).
-- No network code. No telemetry.
+- Network: only the update check (once a day, `check_updates`, GitHub Releases API) and the download
+  the user clicks, both through System32 `curl.exe` (`sys/update.rs`); no HTTP code, no telemetry.
+  The download URL must pass `update::trusted_url` (this repo's releases) and match GitHub's asset
+  `digest` (SHA-256 by CNG `BCryptHash`). `Rustle.exe --update` waits out game mode, closes the window
+  (WM_CLOSE) and starts the new exe, which installs itself; the window then restarts the watcher.
+  CI puts the version's CHANGELOG section in the release body; the banner shows its bold leads.
+- Tray: tooltip from `status::tray_tip` (3 lines), menu lists up to 8 resting apps (click wakes),
+  Optimize RAM now, Game mode, Update to X; a light dot on the coin means an update is ready
+  (`art::with_update_dot`). One toast per version, never in game (`UpdateState::toast`).
 - Named Lullaram before 0.1.0; `config::data_dir` moves `%APPDATA%\Lullaram` to `Rustle` once.
 - Brand "Patina" (Figma page "Rustle v2"): graphite surfaces, copper = working/primary, verdigris =
   resting, amber = game, Inter embedded (OFL). Mark: a copper coin stamped with a leaf holding a sleeping

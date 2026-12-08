@@ -13,6 +13,8 @@ pub const OLD_EXE_NAME: &str = "Rustle.old.exe";
 /// Key under HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall.
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustle";
 pub const UNINSTALL_ARG: &str = "--uninstall";
+/// Download, check and install the version update.json offers (`sys::update::run`).
+pub const UPDATE_ARG: &str = "--update";
 /// The original project, shown in Settings > About and the Installed apps entry.
 pub const REPO_URL: &str = "https://github.com/Towfienes/Rustle";
 pub const LICENSE_URL: &str = "https://github.com/Towfienes/Rustle/blob/main/LICENSE";

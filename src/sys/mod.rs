@@ -16,3 +16,4 @@ pub mod process;
 pub mod scan;
 pub mod system;
 pub mod tray;
+pub mod update;
