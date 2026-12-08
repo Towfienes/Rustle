@@ -157,6 +157,7 @@ Command-line roles of the same executable:
 | `Rustle.exe --watch` | Starts the background watcher in the tray |
 | `Rustle.exe --restore` | Stops the watcher and puts everything back |
 | `Rustle.exe --uninstall` | The farewell window: puts everything back and removes Rustle |
+| `Rustle.exe --agent-event` | Run by Claude Code's hooks (when switched on): tells the watcher what an agent does |
 
 A build from `target\` never installs itself. For UI work, `RUSTLE_NO_ELEVATE=1` opens the window
 without admin rights (system changes will fail), `RUSTLE_PAGE=memory|disk|debloat|settings|lists`
@@ -230,6 +231,13 @@ them, so removing Rustle does not undo them on its own.
 **Does it close my agents?** No. Idle agents are frozen (asleep) and wake the moment you type into
 their terminal; nothing they were doing is lost. In game mode only updaters and helpers on your
 "closed in game mode" list are closed, and they reopen after.
+
+**What if Claude Code is waiting on a `/loop`, a background task or a subagent?** It uses almost no
+CPU then, so by CPU alone it looks idle. Switch on **Settings → Let Claude Code tell Rustle when it
+waits**: Rustle adds its hooks to `~/.claude/settings.json` (backed up first, your own hooks stay) and
+freezes a Claude Code session only when it is waiting for you with nothing pending (sessions started
+after you switch it on; Claude Code reads its hooks when a session starts). Switching it off, or
+uninstalling Rustle, takes exactly Rustle's entries out again.
 
 **Will switching back to a trimmed app be slow?** About a second while Windows pages it back in.
 On the Light level nothing is trimmed until memory actually runs short.

@@ -257,6 +257,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         );
         changed |= row(
             ui,
+            "Let Claude Code tell Rustle when it waits",
+            "Adds Rustle's hooks to ~/.claude/settings.json (backed up first; your own hooks stay). An agent is then frozen only when it waits for you with no background task or scheduled /loop pending. Off: Rustle decides by CPU.",
+            &mut c.claude_hooks,
+        );
+        changed |= row(
+            ui,
             "Unload local AI models",
             "Ollama keeps a model in graphics memory for 5 minutes after you use it. A game started then gets it back; the model loads again on your next question.",
             &mut c.unload_local_ai,

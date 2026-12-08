@@ -141,6 +141,8 @@ pub struct Session {
     regrow: super::ram::Regrow,
     /// What the last Optimize RAM trimmed, looked at again two minutes later.
     regrow_check: Option<(Instant, Vec<Trimmed>)>,
+    /// What Claude Code's hooks said about each agent process, by (pid, creation time).
+    hooks: HashMap<(u32, u64), super::hooks::AgentHook>,
     /// What the last Rest / Trim / Wake clicks did, for the window to answer each click.
     actions: VecDeque<super::ram::ActionResult>,
 }
@@ -229,6 +231,7 @@ impl Session {
             optimized: None,
             regrow: super::ram::Regrow::default(),
             regrow_check: None,
+            hooks: HashMap::new(),
             actions: VecDeque::new(),
             cfg,
         };
@@ -260,6 +263,7 @@ impl Session {
         if s.cfg.tab_sleep && !browsers::is_on() {
             browsers::enable(&s.cfg.never_sleep_sites);
         }
+        s.sync_claude_hooks();
         s.note(format!(
             "Watching. {} level, free RAM {:.1} GB.",
             s.brain.level.label(),
@@ -945,10 +949,73 @@ impl Session {
                 };
                 self.ctl.grace = self.cfg.game_gone_prompt_secs;
                 self.ctl.auto = self.cfg.game_mode_auto;
+                self.sync_claude_hooks();
             }
+            Command::AgentEvent { pids, event } => self.agent_event(&pids, event, now),
         }
         self.file.save();
         None
+    }
+
+    /// Add or remove Rustle's hooks in Claude Code's settings to match the switch. Also run
+    /// at start, so an exe that moved (a dev build, a reinstall) gets its path fixed.
+    fn sync_claude_hooks(&mut self) {
+        let on = self.cfg.claude_hooks;
+        match crate::sys::claude::sync(on) {
+            Ok(true) if on => {
+                self.note("Claude Code hooks added: agents tell Rustle when they wait".into())
+            }
+            Ok(true) => self.note("Claude Code hooks removed".into()),
+            Ok(false) => {}
+            Err(e) => self.note(format!("Claude Code hooks: {e}")),
+        }
+    }
+
+    /// The hooks' record for an agent root process, if its creation time still matches.
+    fn hook_of(&self, root: u32) -> Option<&super::hooks::AgentHook> {
+        let created = self.prev_cpu.get(&root)?.created;
+        self.hooks.get(&(root, created))
+    }
+
+    /// Whether the hooks let this unit be frozen: unknown (no hooks, stale) leaves it to CPU
+    /// as before; a known "not waiting for you" or "work pending" forbids it.
+    fn hooks_allow_sleep(&self, unit: &Unit, now: u64) -> bool {
+        unit.roots
+            .iter()
+            .all(|&r| self.hook_of(r).and_then(|h| h.sleep_verdict(now)) != Some(false))
+    }
+
+    /// A hook fired. Record it; an agent already resting that now waits for the user with
+    /// nothing pending goes to sleep without waiting for the next rest.
+    fn agent_event(&mut self, pids: &[(u32, u64)], event: super::hooks::HookEvent, now: u64) {
+        for &key in pids {
+            self.hooks.entry(key).or_default().apply(event, now);
+        }
+        if event != super::hooks::HookEvent::IdlePrompt {
+            return;
+        }
+        let unit = self
+            .units
+            .values()
+            .find(|u| u.roots.iter().any(|r| pids.iter().any(|(p, _)| p == r)))
+            .cloned();
+        let Some(unit) = unit else { return };
+        let resting = self.brain.phase(&unit.key) != Phase::Working;
+        let sleeps = self.cfg.workers[unit.key.group].sleeps();
+        if resting
+            && sleeps
+            && !self.consoles.contains_key(&unit.key)
+            && unit
+                .roots
+                .iter()
+                .all(|&r| self.hook_of(r).and_then(|h| h.sleep_verdict(now)) == Some(true))
+            && self.sleep_unit(&unit)
+        {
+            self.note(format!(
+                "{} waits for you: asleep until you type in its terminal",
+                unit.label
+            ));
+        }
     }
 
     fn current_game_name(&self) -> String {
@@ -1055,6 +1122,10 @@ impl Session {
                     }),
                     focused: fg.is_some_and(|f| u.pids.contains(&f)),
                     asleep: self.consoles.contains_key(&u.key),
+                    hook_working: u
+                        .roots
+                        .iter()
+                        .any(|&r| self.hook_of(r).is_some_and(|h| h.working(now))),
                     // agents' terminal UIs hum at 3-9 ms/s when idle and run ~40 when working
                     busy_cpu: self.cfg.workers[u.key.group]
                         .per_process
@@ -1067,6 +1138,13 @@ impl Session {
         self.sample_history(&mem);
         let actions = self.brain.tick(now, &samples, mem.free_gb);
         self.units = units.into_iter().map(|u| (u.key, u)).collect();
+        // hook records of agents that exited or ended their session go with them
+        // (a stale record says nothing any more: CPU decides, as without hooks)
+        self.hooks.retain(|(pid, created), h| {
+            names.contains_key(pid)
+                && self.prev_cpu.get(pid).is_none_or(|m| m.created == *created)
+                && (h.working(now) || h.sleep_verdict(now).is_some())
+        });
         // an agent that exited takes its sleep with it
         let units_now = &self.units;
         self.consoles.retain(|k, _| units_now.contains_key(k));
@@ -1324,7 +1402,9 @@ impl Session {
         }
         let mut extra = String::new();
         let group = &self.cfg.workers[k.group];
-        let asleep = group.sleeps() && self.sleep_unit(&unit);
+        // with hooks on, only an agent waiting for the user with nothing pending is frozen
+        let now = self.now();
+        let asleep = group.sleeps() && self.hooks_allow_sleep(&unit, now) && self.sleep_unit(&unit);
         if asleep {
             extra = ", asleep until you type in its terminal".into();
         }

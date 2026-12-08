@@ -8,6 +8,7 @@ pub mod command;
 pub mod disk;
 pub mod games;
 pub mod history;
+pub mod hooks;
 pub mod install;
 pub mod ram;
 pub mod session;
