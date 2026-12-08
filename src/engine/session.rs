@@ -1921,6 +1921,7 @@ mod settle_tests {
             priority: 32,
             suspended: false,
             ws_cap: None,
+            held: 0,
         };
         // two chrome processes and a node, all rested; 40 is gone from the process list
         let touched = [t(10), t(11), t(20), t(40)];

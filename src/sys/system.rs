@@ -334,9 +334,11 @@ pub fn plan_to_remember(active: Option<String>) -> Option<String> {
 }
 
 /// Put the user's plan back; if Windows refuses it (the plan was deleted meanwhile), fall back
-/// to Balanced rather than leave Rustle's game plan active.
+/// to Balanced rather than leave Rustle's game plan active. A record written before
+/// `plan_to_remember` existed may name the game plan itself: that goes to Balanced too.
 pub fn restore_power_plan(guid: &str) -> bool {
-    set_power_plan(guid) || (!guid.eq_ignore_ascii_case(BALANCED) && set_power_plan(BALANCED))
+    let guid = plan_to_remember(Some(guid.to_string())).unwrap_or_default();
+    set_power_plan(&guid) || (!guid.eq_ignore_ascii_case(BALANCED) && set_power_plan(BALANCED))
 }
 
 /// Make sure the game plan exists and is set up; false when powercfg refuses.

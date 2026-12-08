@@ -402,6 +402,7 @@ Version 0.8.0 is ready"
             priority: 32,
             suspended: false,
             ws_cap: None,
+            held: 0,
         };
         let mut f = SessionFile {
             touched: vec![t(10), t(11), t(12)],
