@@ -46,8 +46,10 @@ or it starts working again, everything returns to normal in about a second.
   free RAM; right-click to wake a resting app, optimize RAM or switch game mode.
 - **Updates in one click.** A new version shows up in the tray, a one-time notice and the window;
   Update now downloads, checks and installs it, then restarts Rustle by itself.
-- **Game mode turns itself on.** When a game from Steam, Epic, Riot, Xbox, Roblox, GOG, EA or Ubisoft
-  starts, or an app fills the screen for a while, Rustle frees memory from every other process,
+- **Game mode turns itself on for your games.** Add a game in Settings › App lists, or right-click
+  it on the Overview; Rustle also suggests apps that look like games (installed by Steam, Epic, Riot, Xbox,
+  Roblox, GOG, EA or Ubisoft, Minecraft, or anything that fills the screen) and you answer once.
+  When a listed game comes to the front, Rustle frees memory from every other process,
   closes updaters and helpers, pauses nine background services (Search indexing, SysMain, the print
   spooler and others), switches to its own power plan with every CPU core awake (plugged in only),
   turns off the Sticky Keys shortcut, unloads the local AI models Ollama keeps in graphics memory

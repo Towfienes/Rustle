@@ -133,7 +133,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         changed |= row(
             ui,
             "Turn on by itself",
-            "When a game from Steam, Epic, Riot, Xbox or Roblox starts, or an app fills the screen for a while.",
+            "When an app from your Games list (Settings › App lists) comes to the front. Apps that only look like games are suggested, never switched on.",
             &mut c.game_mode_auto,
         );
         let mut grace = (c.game_gone_prompt_secs / 60).max(1) as u32;

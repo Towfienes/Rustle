@@ -11,6 +11,11 @@ welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/c
   GitHub's SHA-256 digest, waits until you are out of game mode, and restarts Rustle by itself.
 - **A tray that tells you more.** Hover it: mode, how many apps rest, what they are held back from,
   and free RAM. Right-click: wake a resting app, optimize RAM now, switch game mode, or update.
+- **Game mode starts only for your games.** It used to guess, and a dock or a launcher that filled
+  the screen could switch it on. Now only the Games list starts it. Apps that look like games
+  (from a game library, Minecraft, or filling the screen) are suggested on the Overview: Add to
+  Games, or Not a game and it is never asked again. Right-click any app to add or remove it.
+  "javaw" in the list becomes "Minecraft", so other Java apps are no longer treated as games.
 - Quit in the tray closes the window too.
 - Installing over a version whose window is still open no longer stops halfway.
 

@@ -3,12 +3,16 @@
 //! Which running process is a game, and when game mode should be on. Pure: names, paths
 //! and times come in, decisions come out.
 //!
-//! A game is found these ways, cheapest first:
-//! 1. the user's lists (`games` says yes, `not_games` says no, and "no" always wins),
-//! 2. its exe lives in a launcher library (Steam, Epic, Riot, Xbox, Roblox, GOG, EA, Ubisoft),
-//!    or it is Minecraft: a java process whose command line names Minecraft or its launcher
-//!    (PrismLauncher and the others start plain java.exe, and play in a normal window),
+//! Game mode starts only for the user's own list (`games`). Guessing started it for docks,
+//! launchers and tools that fill the screen (seen on the author's PC: dock_64, prismlauncher),
+//! so the old signs now only suggest a name for that list, and the user decides:
+//! 1. its exe lives in a launcher library (Steam, Epic, Riot, Xbox, Roblox, GOG, EA, Ubisoft),
+//! 2. it is Minecraft: a java process whose command line names Minecraft or its launcher
+//!    (PrismLauncher and the others start plain java.exe); the list entry is "Minecraft",
+//!    so other Java apps never count,
 //! 3. it has filled the screen in front for a few ticks and is not a browser, player or tool.
+//!
+//! `not_games` holds what the user said is not a game: never suggested again.
 use crate::config::any_matches;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -16,7 +20,30 @@ pub enum GameSource {
     Listed,
     Library,
     Fullscreen,
+    Minecraft,
 }
+
+impl GameSource {
+    /// Why Rustle suggests it, for the window.
+    pub fn reason(self) -> &'static str {
+        match self {
+            GameSource::Listed => "in your Games list",
+            GameSource::Library => "installed in a game library",
+            GameSource::Fullscreen => "filled the screen",
+            GameSource::Minecraft => "Minecraft through Java",
+        }
+    }
+}
+
+/// A name Rustle thinks belongs in the Games list, and why.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GameHint {
+    pub name: String,
+    pub reason: GameSource,
+}
+
+/// The list entry that stands for Minecraft (any launcher): java is too broad to list.
+pub const MINECRAFT: &str = "Minecraft";
 
 /// Folders launchers install games into (lowercase, backslashes).
 const LIBRARY_DIRS: &[&str] = &[
@@ -52,6 +79,12 @@ const HELPERS: &[&str] = &[
     "vgc",
     "gamebar",
     "gamingservices",
+    // Minecraft launchers: the game runs in java next to them
+    "prismlauncher",
+    "multimc",
+    "polymc",
+    "atlauncher",
+    "gdlauncher",
 ];
 
 /// Apps that often run fullscreen but are not games.
@@ -115,32 +148,81 @@ pub fn is_minecraft(command_line: &str) -> bool {
     MINECRAFT_MARKERS.iter().any(|m| c.contains(m))
 }
 
-/// `name` is the normalized process name (lowercase, no ".exe"); `minecraft` is
-/// `is_minecraft` of its command line (false for anything but java).
-pub fn classify(
+/// Is this process one of the user's games? `name` is the normalized process name
+/// (lowercase, no ".exe"); `minecraft` is `is_minecraft` of its command line (false for
+/// anything but java). "No" always wins.
+pub fn is_listed(name: &str, minecraft: bool, games: &[String], not_games: &[String]) -> bool {
+    if any_matches(not_games, name) || (minecraft && any_matches(not_games, "minecraft")) {
+        return false;
+    }
+    any_matches(games, name) || (minecraft && any_matches(games, "minecraft"))
+}
+
+/// Should Rustle suggest adding it to the Games list? Never for listed or refused names,
+/// launchers and their helpers, or apps that often fill the screen (browsers, players, tools).
+/// Returns the list entry to suggest and why.
+pub fn suggest(
     name: &str,
     path: Option<&str>,
     minecraft: bool,
     fullscreen_long_enough: bool,
     games: &[String],
     not_games: &[String],
-) -> Option<GameSource> {
-    if any_matches(not_games, name) {
+) -> Option<GameHint> {
+    let key = if minecraft { "minecraft" } else { name };
+    if is_listed(name, minecraft, games, not_games)
+        || any_matches(not_games, key)
+        || any_matches(games, key)
+        || HELPERS.contains(&name)
+    {
         return None;
     }
-    if any_matches(games, name) {
-        return Some(GameSource::Listed);
-    }
-    if HELPERS.contains(&name) {
+    let reason = if minecraft {
+        GameSource::Minecraft
+    } else if path.is_some_and(in_library) {
+        GameSource::Library
+    } else if fullscreen_long_enough && !FULLSCREEN_NOT_GAMES.contains(&name) {
+        GameSource::Fullscreen
+    } else {
         return None;
+    };
+    Some(GameHint {
+        name: if minecraft { MINECRAFT } else { name }.to_string(),
+        reason,
+    })
+}
+
+/// Keep the newest `max` hints, each name once, none the user has decided on since.
+pub fn add_hint(
+    hints: &mut Vec<GameHint>,
+    hint: GameHint,
+    games: &[String],
+    not_games: &[String],
+    max: usize,
+) -> bool {
+    prune_hints(hints, games, not_games);
+    if hints
+        .iter()
+        .any(|h| h.name.eq_ignore_ascii_case(&hint.name))
+        || decided(&hint.name, games, not_games)
+    {
+        return false;
     }
-    if path.is_some_and(in_library) || minecraft {
-        return Some(GameSource::Library);
+    hints.push(hint);
+    if hints.len() > max {
+        hints.remove(0);
     }
-    if fullscreen_long_enough && !FULLSCREEN_NOT_GAMES.contains(&name) {
-        return Some(GameSource::Fullscreen);
-    }
-    None
+    true
+}
+
+/// Drop hints the user has since added to Games or refused.
+pub fn prune_hints(hints: &mut Vec<GameHint>, games: &[String], not_games: &[String]) {
+    hints.retain(|h| !decided(&h.name, games, not_games));
+}
+
+fn decided(name: &str, games: &[String], not_games: &[String]) -> bool {
+    let n = name.to_ascii_lowercase();
+    any_matches(games, &n) || any_matches(not_games, &n)
 }
 
 /// Counts how long the same process has filled the screen in front.
@@ -395,33 +477,56 @@ mod tests {
         assert!(is_minecraft(prism) && is_minecraft(official));
         assert!(!is_minecraft(ide));
         assert!(is_java("javaw") && is_java("java") && !is_java("javascript"));
-        assert_eq!(
-            classify("javaw", None, true, false, &none(), &none()),
-            Some(GameSource::Library)
-        );
-        assert_eq!(classify("java", None, false, false, &none(), &none()), None);
-        assert_eq!(
-            classify("javaw", None, true, false, &none(), &["javaw".into()]),
-            None,
+        // "Minecraft" in the list means Minecraft only: an IDE on java stays out
+        let list = vec![MINECRAFT.to_string()];
+        assert!(is_listed("javaw", true, &list, &none()));
+        assert!(!is_listed("java", false, &list, &none()));
+        assert!(
+            !is_listed("javaw", true, &list, &["Minecraft".into()]),
             "the user's no still wins"
+        );
+        assert_eq!(
+            suggest("javaw", None, true, false, &none(), &none()),
+            Some(GameHint {
+                name: MINECRAFT.into(),
+                reason: GameSource::Minecraft
+            })
+        );
+        assert_eq!(suggest("javaw", None, true, false, &list, &none()), None);
+        assert_eq!(suggest("java", None, false, false, &none(), &none()), None);
+    }
+
+    #[test]
+    fn only_the_list_starts_game_mode() {
+        // seen on the author's PC: a dock and a launcher filled the screen and started it
+        let steam = r"D:\SteamLibrary\steamapps\common\Hades\Hades.exe";
+        assert!(!is_listed("hades", false, &none(), &none()));
+        assert!(!is_listed("dock_64", false, &none(), &none()));
+        let games = vec!["Hades".to_string(), "Roblox*".to_string()];
+        assert!(is_listed("hades", false, &games, &none()));
+        assert!(is_listed("robloxplayerbeta", false, &games, &none()));
+        assert!(!is_listed("hades", false, &games, &["hades".into()]));
+        assert_eq!(
+            suggest("hades", Some(steam), false, true, &games, &none()),
+            None
         );
     }
 
     #[test]
-    fn library_paths_are_games_and_launchers_are_not() {
+    fn library_and_fullscreen_apps_are_suggested_but_launchers_are_not() {
         let steam = r"D:\SteamLibrary\steamapps\common\Hades\Hades.exe";
         assert_eq!(
-            classify("hades", Some(steam), false, false, &none(), &none()),
+            suggest("hades", Some(steam), false, false, &none(), &none()).map(|h| h.reason),
             Some(GameSource::Library)
         );
         let launcher = r"C:\Program Files (x86)\Steam\steam.exe";
         assert_eq!(
-            classify("steam", Some(launcher), false, false, &none(), &none()),
+            suggest("steam", Some(launcher), false, true, &none(), &none()),
             None
         );
         let helper = r"C:\Riot Games\Riot Client\RiotClientServices.exe";
         assert_eq!(
-            classify(
+            suggest(
                 "riotclientservices",
                 Some(helper),
                 false,
@@ -432,38 +537,50 @@ mod tests {
             None
         );
         assert!(in_library("C:/Program Files/Epic Games/Fortnite/x.exe"));
-    }
-
-    #[test]
-    fn user_lists_win_and_no_beats_yes() {
-        let games = vec!["javaw".to_string()];
         assert_eq!(
-            classify("javaw", None, false, false, &games, &none()),
-            Some(GameSource::Listed)
-        );
-        assert_eq!(classify("javaw", None, false, false, &games, &games), None);
-        let steam = r"E:\steamapps\common\Tool\tool.exe";
-        assert_eq!(
-            classify("tool", Some(steam), false, true, &none(), &["tool".into()]),
-            None
-        );
-    }
-
-    #[test]
-    fn fullscreen_counts_only_for_non_browsers_after_a_while() {
-        assert_eq!(
-            classify("indiegame", None, false, true, &none(), &none()),
+            suggest("indiegame", None, false, true, &none(), &none()).map(|h| h.reason),
             Some(GameSource::Fullscreen)
         );
+        assert_eq!(suggest("chrome", None, false, true, &none(), &none()), None);
         assert_eq!(
-            classify("chrome", None, false, true, &none(), &none()),
+            suggest("indiegame", None, false, false, &none(), &none()),
             None
         );
         assert_eq!(
-            classify("indiegame", None, false, false, &none(), &none()),
-            None
+            suggest("dock_64", None, false, true, &none(), &["dock_64".into()]),
+            None,
+            "not a game: never asked again"
         );
+    }
 
+    #[test]
+    fn hints_stay_few_and_leave_once_decided() {
+        let hint = |n: &str| GameHint {
+            name: n.into(),
+            reason: GameSource::Fullscreen,
+        };
+        let mut hints = Vec::new();
+        assert!(add_hint(&mut hints, hint("a"), &none(), &none(), 2));
+        assert!(
+            !add_hint(&mut hints, hint("A"), &none(), &none(), 2),
+            "once"
+        );
+        assert!(add_hint(&mut hints, hint("b"), &none(), &none(), 2));
+        assert!(add_hint(&mut hints, hint("c"), &none(), &none(), 2));
+        assert_eq!(hints, vec![hint("b"), hint("c")], "the newest stay");
+        assert!(!add_hint(&mut hints, hint("d"), &none(), &["d".into()], 2));
+        prune_hints(&mut hints, &["b".into()], &none());
+        assert_eq!(hints, vec![hint("c")]);
+        let mut mc = vec![GameHint {
+            name: MINECRAFT.into(),
+            reason: GameSource::Minecraft,
+        }];
+        prune_hints(&mut mc, &["Minecraft".into()], &none());
+        assert!(mc.is_empty(), "list names match in any case");
+    }
+
+    #[test]
+    fn fullscreen_needs_a_while_in_front() {
         let mut w = FullscreenWatch::default();
         assert_eq!(w.update(Some(7)), None);
         assert_eq!(w.update(Some(7)), Some(7));

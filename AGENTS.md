@@ -27,9 +27,12 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   trim only below `free_ram_floor_gb`), Balanced (everyday default: also trims after `trim_after_secs`,
   600), Deep (game default: trims at rest, purges standby). Focus or activity wakes a unit instantly.
 - The watcher always runs (sign-in task "Rustle Watch"). Modes: Everyday and Game. Game mode turns on
-  when a detected game has been in front (lists, launcher library folders, or a fullscreen window
-  without a title bar: maximized windows are not fullscreen), and off `game_gone_prompt_secs` (120)
-  after the last game closes. The window talks to the watcher through `engine::command` files + event.
+  only when a game from the user's list (`games`) has been in front (user, 2026-12-09: guessing
+  started it for a dock and PrismLauncher). Launcher library folders, Minecraft and a fullscreen
+  window without a title bar (maximized is not fullscreen) only suggest a name (`games::suggest`,
+  `status.game_hints`, max 5): the Overview asks "Is this a game?", Settings › App lists
+  shows them; "Not a game" goes to `not_games`, never suggested again. Off `game_gone_prompt_secs` (120) after the last
+  game closes. The window talks to the watcher through `engine::command` files + event.
 - Memory numbers are snapshots, never running sums (issue #4: "Freed today 29.5 GB" on a 15 GB PC,
   because the same pages were trimmed again and again). One trim or Optimize RAM is measured as the
   change in system free RAM; the Memory card shows what resting apps' caps keep out right now
@@ -117,8 +120,9 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   a second launch brings the first to the front. The tray ignores Open clicks for 1.5 s.
 - The watcher writes status.json every tick only while the window is open or something changed,
   else every 20 s (`status::write_due`, inside `is_live`'s 30 s).
-- Minecraft is a game: java/javaw whose command line has a Minecraft or launcher marker
-  (`games::is_minecraft`, read once per pid). PrismLauncher runs plain javaw.exe in a window.
+- Minecraft: java/javaw whose command line has a Minecraft or launcher marker
+  (`games::is_minecraft`, read once per pid) matches the list entry "Minecraft"; "javaw" in the
+  list made every Java app a game, so config v4 renames it. PrismLauncher runs plain javaw.exe.
 - Optimize RAM never trims VMs or Android emulators (`engine::ram::is_vm_host`: qemu-system-*, vmmem,
   VirtualBox, VMware, BlueStacks, LDPlayer, Nox, MEmu): trimming a guest OS makes it page for minutes.
 - License: MIT (the user chose it over GPL: anyone may take and share the code). Every .rs file starts

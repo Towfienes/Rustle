@@ -87,6 +87,9 @@ pub struct Status {
     /// The watcher's version: after an update the window restarts an older watcher.
     #[serde(default)]
     pub version: String,
+    /// Apps that looked like games in front but are not in the Games list, oldest first.
+    #[serde(default)]
+    pub game_hints: Vec<super::games::GameHint>,
 }
 
 /// One Optimize RAM pass, measured as the change in free RAM.
