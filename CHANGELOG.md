@@ -18,6 +18,16 @@ welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/c
   "javaw" in the list becomes "Minecraft", so other Java apps are no longer treated as games.
 - Quit in the tray closes the window too.
 - Installing over a version whose window is still open no longer stops halfway.
+- **Claude Code can tell Rustle when it waits** (Settings, off by default): with its hooks on, an
+  agent rests only while it waits for you with no background task or scheduled /loop pending,
+  instead of Rustle guessing from CPU (#14, by bminhnemhoi).
+- The Recycle Bin no longer swallows what it cannot keep. Windows deletes for good, without a
+  word, anything bigger than a drive's Recycle Bin (or everything when the bin is off there);
+  Rustle now leaves such items alone and says so, and Windows asks before any other delete for
+  good.
+- "Never rest this app" takes back apps that already rest, the session record forgets processes
+  that have exited, and game mode never leaves the PC on Rustle's own power plan (#16, by
+  yuutosolonely).
 
 ## 0.7.2 (2026-12-07)
 

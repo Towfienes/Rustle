@@ -537,6 +537,8 @@ pub const FOF_SILENT: u16 = 0x4;
 pub const FOF_NOCONFIRMATION: u16 = 0x10;
 pub const FOF_ALLOWUNDO: u16 = 0x40;
 pub const FOF_NOERRORUI: u16 = 0x400;
+/// Ask before deleting for good what the Recycle Bin will not take, even with NOCONFIRMATION.
+pub const FOF_WANTNUKEWARNING: u16 = 0x4000;
 pub const SHERB_NOCONFIRMATION: u32 = 1;
 pub const SHERB_NOPROGRESSUI: u32 = 2;
 pub const SHERB_NOSOUND: u32 = 4;
@@ -728,6 +730,12 @@ pub struct SYSTEM_POWER_STATUS {
 pub struct STICKYKEYS {
     pub cb_size: u32,
     pub flags: u32,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    pub fn GetVolumePathNameW(file: *const u16, volume: *mut u16, len: u32) -> BOOL;
+    pub fn GetVolumeNameForVolumeMountPointW(mount: *const u16, name: *mut u16, len: u32) -> BOOL;
 }
 
 #[link(name = "kernel32")]

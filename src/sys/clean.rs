@@ -49,6 +49,9 @@ pub struct Outcome {
     pub bytes: u64,
     pub items: u64,
     pub skipped: u64,
+    /// Left alone because the Recycle Bin would not keep them (too big, or off for that
+    /// drive): Windows would have deleted them for good. Not counted in `skipped`.
+    pub too_big: u64,
 }
 
 fn env(name: &str) -> PathBuf {
@@ -593,6 +596,58 @@ fn rotate_if_big(path: &Path, limit: u64) {
     }
 }
 
+/// Each drive's Recycle Bin limit, read once per clean-up.
+#[derive(Default)]
+struct Bins(std::collections::HashMap<PathBuf, Option<clean::BinLimit>>);
+
+impl Bins {
+    fn takes(&mut self, path: &Path, bytes: u64) -> bool {
+        let limit = volume_root(path).and_then(|root| {
+            *self
+                .0
+                .entry(root.clone())
+                .or_insert_with(|| bin_limit(&root))
+        });
+        clean::bin_takes(bytes, limit)
+    }
+}
+
+/// The root of the volume a path lives on ("C:\\", or a folder a drive is mounted in).
+fn volume_root(path: &Path) -> Option<PathBuf> {
+    let p = wide(&path.to_string_lossy());
+    let mut buf = [0u16; 512];
+    if unsafe { GetVolumePathNameW(p.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } == 0 {
+        return None;
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..n])))
+}
+
+/// This user's Recycle Bin settings for the volume at `root`, kept by Explorer under the
+/// volume's GUID. None when Windows has none written down (the delete then asks first).
+fn bin_limit(root: &Path) -> Option<clean::BinLimit> {
+    let r = wide(&root.to_string_lossy());
+    let mut buf = [0u16; 64];
+    if unsafe { GetVolumeNameForVolumeMountPointW(r.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) }
+        == 0
+    {
+        return None;
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    // like \\?\Volume{81c51e29-...}\
+    let name = String::from_utf16_lossy(&buf[..n]);
+    let guid = &name[name.find('{')?..=name.find('}')?];
+    let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(format!(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}"
+        ))
+        .ok()?;
+    Some(clean::BinLimit {
+        off: key.get_value::<u32, _>("NukeOnDelete").unwrap_or(0) != 0,
+        max_mb: key.get_value::<u32, _>("MaxCapacity").ok().map(u64::from),
+    })
+}
+
 fn to_recycle_bin(path: &Path) -> bool {
     let mut from: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().collect();
     from.extend([0, 0]);
@@ -601,7 +656,11 @@ fn to_recycle_bin(path: &Path) -> bool {
         func: FO_DELETE,
         from: from.as_ptr(),
         to: std::ptr::null(),
-        flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+        flags: FOF_ALLOWUNDO
+            | FOF_NOCONFIRMATION
+            | FOF_SILENT
+            | FOF_NOERRORUI
+            | FOF_WANTNUKEWARNING,
         aborted: 0,
         name_mappings: std::ptr::null_mut(),
         progress_title: std::ptr::null(),
@@ -638,6 +697,7 @@ pub fn clean(t: &Target, how: How) -> Outcome {
 pub fn clean_with(t: &Target, how: How, step: &mut dyn FnMut(u64)) -> Outcome {
     let places = places();
     let mut o = Outcome::default();
+    let mut bins = Bins::default();
     let (list, roots): (Vec<(PathBuf, u64, u64)>, Vec<PathBuf>) = match &t.what {
         What::RecycleBin => {
             let (b, n) = recycle_bin_size();
@@ -666,6 +726,8 @@ pub fn clean_with(t: &Target, how: How, step: &mut dyn FnMut(u64)) -> Outcome {
         let roots_real: Vec<PathBuf> = roots.iter().filter_map(|r| real(r)).collect();
         if !real(&path).is_some_and(|p| clean::allowed(&p, &roots_real, &places)) {
             o.skipped += 1;
+        } else if how == How::RecycleBin && !bins.takes(&path, bytes) {
+            o.too_big += 1;
         } else if remove(&path, how) {
             log(how, &path, bytes);
             o.bytes += bytes;
@@ -693,10 +755,13 @@ fn delete_picked_in(
     places: &clean::Places,
 ) -> Outcome {
     let mut o = Outcome::default();
+    let mut bins = Bins::default();
     for (path, bytes) in paths {
         let refused = real(path).is_none_or(|p| clean::disk_refusal(&p, places).is_some())
             || (path.join(".git").exists() && git_dirty(path));
-        if !refused && remove(path, how) {
+        if !refused && how == How::RecycleBin && !bins.takes(path, *bytes) {
+            o.too_big += 1;
+        } else if !refused && remove(path, how) {
             log(how, path, *bytes);
             o.bytes += bytes;
             o.items += 1;
@@ -711,6 +776,22 @@ fn delete_picked_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Manual, reads this PC's own Recycle Bin settings:
+    /// `cargo test reads_this_pcs_recycle_bin -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn reads_this_pcs_recycle_bin() {
+        let temp = std::env::temp_dir();
+        let root = volume_root(&temp).expect("temp has a volume");
+        let limit = bin_limit(&root);
+        println!("{} -> {root:?}: {limit:?}", temp.display());
+        let limit = limit.expect("Explorer keeps settings for the system drive");
+        let mb = limit.max_mb.expect("a size limit");
+        let mut bins = Bins::default();
+        assert!(bins.takes(&temp, mb * 1024 * 1024) != limit.off);
+        assert!(!bins.takes(&temp, mb * 1024 * 1024 + 1));
+    }
 
     #[test]
     fn deletions_log_rolls_over_past_its_limit() {

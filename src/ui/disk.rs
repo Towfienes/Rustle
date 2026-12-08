@@ -264,6 +264,9 @@ impl DiskState {
                     o.skipped
                 ));
             }
+            if o.too_big > 0 {
+                n.push_str(&super::clean::too_big_note(o.too_big));
+            }
             self.note = Some(n);
             // take what is really gone out of the map now; a quiet rescan confirms it
             if let Some(root) = &mut self.root {

@@ -201,9 +201,59 @@ pub fn is_installer(name: &str) -> bool {
         .any(|e| n.ends_with(e))
 }
 
+/// A drive's Recycle Bin, as Windows keeps it for this user: off (`NukeOnDelete`, files are
+/// deleted for good) or its size limit in MB (`MaxCapacity`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BinLimit {
+    pub off: bool,
+    pub max_mb: Option<u64>,
+}
+
+/// Will the Recycle Bin keep this? Windows deletes for good, without a word under
+/// NOCONFIRMATION, anything bigger than the bin, and everything when the bin is off. Unknown
+/// limits say yes: the delete then asks first (FOF_WANTNUKEWARNING).
+pub fn bin_takes(bytes: u64, limit: Option<BinLimit>) -> bool {
+    match limit {
+        Some(BinLimit { off: true, .. }) => false,
+        Some(BinLimit {
+            max_mb: Some(mb), ..
+        }) => bytes <= mb.saturating_mul(1024 * 1024),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_recycle_bin_only_gets_what_it_keeps() {
+        const MB: u64 = 1024 * 1024;
+        // measured: C: here has MaxCapacity 42281 (MB), NukeOnDelete 0
+        let c = Some(BinLimit {
+            off: false,
+            max_mb: Some(42281),
+        });
+        assert!(bin_takes(42281 * MB, c));
+        assert!(
+            !bin_takes(42281 * MB + 1, c),
+            "bigger than the bin: deleted for good"
+        );
+        let off = Some(BinLimit {
+            off: true,
+            max_mb: Some(42281),
+        });
+        assert!(!bin_takes(1, off), "bin switched off for this drive");
+        assert!(
+            bin_takes(u64::MAX, None),
+            "unknown: Windows is asked to warn"
+        );
+        let no_max = Some(BinLimit {
+            off: false,
+            max_mb: None,
+        });
+        assert!(bin_takes(u64::MAX, no_max));
+    }
 
     fn places() -> Places {
         Places {

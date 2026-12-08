@@ -155,6 +155,9 @@ impl CleanState {
                         o.skipped
                     ));
                 }
+                if o.too_big > 0 {
+                    msg.push_str(&too_big_note(o.too_big));
+                }
                 self.result = Some(msg);
                 self.review_on.clear();
                 self.targets = None;
@@ -162,6 +165,15 @@ impl CleanState {
             }
         }
     }
+}
+
+/// Said when the Recycle Bin would not keep some of what was picked: Windows would have
+/// deleted it for good without asking, so it was left alone.
+pub fn too_big_note(n: u64) -> String {
+    format!(
+        " · {n} too big for the Recycle Bin, kept: delete for good to remove {}",
+        if n == 1 { "it" } else { "them" }
+    )
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
