@@ -85,9 +85,10 @@ pub struct Config {
     /// Saved-config format; older files are upgraded once by `load`.
     #[serde(default)]
     pub version: u32,
-    /// Games get High priority and are never trimmed or closed.
+    /// Games: only these start game mode. High priority, never trimmed or closed.
+    /// "Minecraft" means java running Minecraft (any launcher), never other Java apps.
     pub games: Vec<String>,
-    /// Never treated as a game, even from a launcher folder or fullscreen.
+    /// The user said these are not games: never suggested for the Games list.
     pub not_games: Vec<String>,
     /// Never closed, never lowered, never trimmed.
     pub never_touch: Vec<String>,
@@ -150,7 +151,7 @@ fn strings(v: &[&str]) -> Vec<String> {
 }
 
 /// The format `Config::default` writes.
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 
 /// Paused while gaming: what game boosters pause, minus the ones games or sign-in need
 /// (wlidsvc for Xbox/Game Pass sign-in, NgcSvc for the PIN, VaultSvc for saved logins).
@@ -181,7 +182,7 @@ impl Default for Config {
             version: CONFIG_VERSION,
             games: strings(&[
                 "RobloxPlayerBeta",
-                "javaw",
+                crate::engine::games::MINECRAFT,
                 "MuMuPlayer",
                 "MuMuNxDevice",
                 "MuMuVMMHeadless",
@@ -332,6 +333,19 @@ impl Config {
         if self.version < 3 {
             self.welcomed = true;
         }
+        // v4: only the Games list starts game mode, and "javaw" there made every Java app a
+        // game; the old default meant Minecraft, which now has its own entry
+        for g in &mut self.games {
+            if g.eq_ignore_ascii_case("javaw") {
+                *g = crate::engine::games::MINECRAFT.to_string();
+            }
+        }
+        let mut seen: Vec<String> = Vec::new();
+        self.games.retain(|g| {
+            let new = !seen.iter().any(|s| s.eq_ignore_ascii_case(g));
+            seen.push(g.clone());
+            new
+        });
         self.version = CONFIG_VERSION;
         true
     }
@@ -430,6 +444,21 @@ free_ram_floor_gb = 12.0
         .unwrap();
         d.upgrade();
         assert_eq!(d.services, vec!["WSearch".to_string()]);
+    }
+
+    #[test]
+    fn javaw_in_games_becomes_minecraft_once() {
+        let mut c: Config = toml::from_str(
+            "version = 3
+games = [\"Hades\", \"javaw\", \"Minecraft\"]",
+        )
+        .unwrap();
+        assert!(c.upgrade());
+        assert_eq!(c.games, vec!["Hades".to_string(), "Minecraft".to_string()]);
+        // added by hand after the upgrade: the user's choice stays
+        c.games.push("javaw".into());
+        assert!(!c.upgrade());
+        assert!(c.games.contains(&"javaw".to_string()));
     }
 
     #[test]

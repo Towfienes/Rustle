@@ -623,6 +623,16 @@ fn process_row(
             ask_end(app, super::monitor::EndTarget::of_row(row));
             ui.close();
         }
+        let entry = super::lists::listed_entry(app, &row.name);
+        if let Some(entry) = &entry {
+            if ui.button("Remove from Games").clicked() {
+                super::lists::remove_game(app, entry);
+                ui.close();
+            }
+        } else if row.kind != super::monitor::Kind::Game && ui.button("Add to Games").clicked() {
+            super::lists::add_game(app, &row.name);
+            ui.close();
+        }
         if ui.button("Never rest this app").clicked() {
             app.send(Command::NeverRest(row.name.clone()));
             app.toast(format!("{} will never rest", row.display));
@@ -751,6 +761,39 @@ pub fn end_task_modal(app: &mut App, ctx: &egui::Context) {
 }
 
 fn side_column(app: &mut App, ui: &mut Ui, st: Option<&Status>) {
+    // Is this a game? Only the Games list starts game mode; Rustle asks about the rest.
+    let hints = super::lists::pending_hints(app);
+    if !hints.is_empty() {
+        let mut answer: Option<(String, bool)> = None;
+        card(ui, |ui| {
+            title(ui, "Is this a game?");
+            ui.label(dim("Game mode starts only for apps in your Games list."));
+            for h in hints.iter().rev().take(2) {
+                ui.add_space(10.0);
+                if let Some(yes) = super::lists::hint_row(ui, h) {
+                    answer = Some((h.name.clone(), yes));
+                }
+            }
+            if hints.len() > 2 {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "+ {} more in Settings › App lists",
+                        hints.len() - 2
+                    ))
+                    .size(12.0)
+                    .color(FAINT),
+                );
+            }
+        });
+        match answer {
+            Some((name, true)) => super::lists::add_game(app, &name),
+            Some((name, false)) => super::lists::not_a_game(app, &name),
+            None => {}
+        }
+        ui.add_space(14.0);
+    }
+
     // Resting
     card(ui, |ui| {
         ui.horizontal(|ui| {

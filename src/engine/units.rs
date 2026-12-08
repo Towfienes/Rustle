@@ -254,7 +254,11 @@ mod tests {
 
     #[test]
     fn games_and_protected_are_never_part_of_a_unit() {
-        let procs = vec![p(10, 0, "chrome"), p(11, 10, "javaw"), p(12, 10, "discord")];
+        let procs = vec![
+            p(10, 0, "chrome"),
+            p(11, 10, "robloxplayerbeta"),
+            p(12, 10, "discord"),
+        ];
         let units = build_units(&procs, &Config::default());
         assert_eq!(units[0].pids, vec![10]);
     }

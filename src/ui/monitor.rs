@@ -218,9 +218,7 @@ fn kind_of(name: &str, path: Option<&str>, cfg: &Config) -> Kind {
         .workers
         .iter()
         .any(|g| g.name.to_ascii_lowercase().contains("agent") && any_matches(&g.processes, name));
-    if crate::engine::games::classify(name, path, false, false, &cfg.games, &cfg.not_games)
-        .is_some()
-    {
+    if crate::engine::games::is_listed(name, false, &cfg.games, &cfg.not_games) {
         Kind::Game
     } else if agent {
         Kind::Agent
@@ -360,6 +358,12 @@ impl Sampler {
                     process::command_line(p.pid)
                         .is_some_and(|c| crate::engine::games::is_minecraft(&c))
                 })
+                && crate::engine::games::is_listed(
+                    &row.name,
+                    true,
+                    &self.cfg.games,
+                    &self.cfg.not_games,
+                )
             {
                 row.kind = Kind::Game;
             }
@@ -556,9 +560,16 @@ mod tests {
         let cfg = Config::default();
         assert_eq!(kind_of("svchost", None, &cfg), Kind::Windows);
         assert_eq!(kind_of("claude", None, &cfg), Kind::Agent);
+        // a library game is only suggested until the user lists it
+        let hades = Some(r"D:\steamapps\common\Hades\Hades.exe");
+        assert_eq!(kind_of("hades", hades, &cfg), Kind::App);
+        let mut listed = cfg.clone();
+        listed.games.push("Hades".into());
+        assert_eq!(kind_of("hades", hades, &listed), Kind::Game);
         assert_eq!(
-            kind_of("hades", Some(r"D:\steamapps\common\Hades\Hades.exe"), &cfg),
-            Kind::Game
+            kind_of("javaw", None, &cfg),
+            Kind::App,
+            "Java apps are not games"
         );
         assert_eq!(
             kind_of("figma", Some(r"C:\Users\x\Figma.exe"), &cfg),

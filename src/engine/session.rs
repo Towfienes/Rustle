@@ -24,6 +24,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 const MB: f64 = 1024.0 * 1024.0;
+/// Game suggestions the window shows at most.
+const MAX_GAME_HINTS: usize = 5;
 const LANGUAGE_SERVER_HINTS: &[&str] = &[
     "typescript-language-server",
     "tsserver",
@@ -131,6 +133,8 @@ pub struct Session {
     paths: HashMap<u32, Option<String>>,
     /// java processes and whether their command line is Minecraft's (read once each).
     minecraft: HashMap<u32, bool>,
+    /// Apps that look like games but are not in the Games list: the window offers them.
+    game_hints: Vec<games::GameHint>,
     history: History,
     log: VecDeque<String>,
     /// Per-minute CPU/RAM history and the running minute's samples.
@@ -227,6 +231,7 @@ impl Session {
             last_game_name: String::new(),
             seen_front: HashSet::new(),
             paths: HashMap::new(),
+            game_hints: Vec::new(),
             minecraft: HashMap::new(),
             history: History::load(),
             log: VecDeque::new(),
@@ -963,6 +968,7 @@ impl Session {
                 let keep = (self.cfg.everyday_level, self.cfg.game_level);
                 self.cfg = Config::load();
                 let _ = keep;
+                games::prune_hints(&mut self.game_hints, &self.cfg.games, &self.cfg.not_games);
                 self.brain.busy_cpu = self.cfg.busy_cpu_ms_per_sec;
                 self.brain.floor_gb = self.cfg.free_ram_floor_gb;
                 self.brain.trim_after = self.cfg.trim_after_secs;
@@ -1199,7 +1205,8 @@ impl Session {
             }
         }
 
-        // Games: lists, launcher folders, or a long fullscreen run.
+        // Games: only the user's list. Launcher folders, Minecraft and a long fullscreen run
+        // in front only suggest a name for it (guessing started game mode for docks and tools).
         let fs_pid = self.fullscreen.update(process::foreground_fullscreen_pid());
         self.paths.retain(|pid, _| names.contains_key(pid));
         self.minecraft.retain(|pid, _| names.contains_key(pid));
@@ -1216,21 +1223,40 @@ impl Session {
                 && *self.minecraft.entry(p.pid).or_insert_with(|| {
                     process::command_line(p.pid).is_some_and(|c| games::is_minecraft(&c))
                 });
-            let Some(source) = games::classify(
-                &p.name,
-                path.as_deref(),
-                minecraft,
-                fullscreen,
-                &self.cfg.games,
-                &self.cfg.not_games,
-            ) else {
+            if !games::is_listed(&p.name, minecraft, &self.cfg.games, &self.cfg.not_games) {
+                let in_front = fg == Some(p.pid) || self.seen_front.contains(&p.pid);
+                if in_front
+                    && let Some(hint) = games::suggest(
+                        &p.name,
+                        path.as_deref(),
+                        minecraft,
+                        fullscreen,
+                        &self.cfg.games,
+                        &self.cfg.not_games,
+                    )
+                {
+                    let name = hint.name.clone();
+                    let why = hint.reason.reason();
+                    if games::add_hint(
+                        &mut self.game_hints,
+                        hint,
+                        &self.cfg.games,
+                        &self.cfg.not_games,
+                        MAX_GAME_HINTS,
+                    ) {
+                        self.note(format!(
+                            "{name} looks like a game ({why}): add it to Games to start game mode for it"
+                        ));
+                        changed = true;
+                    }
+                }
                 continue;
-            };
+            }
             games.push(GameStatus {
                 name: p.name.clone(),
                 pid: p.pid,
                 ram_mb: process::working_set(p.pid) as f64 / MB,
-                source: Some(source),
+                source: Some(games::GameSource::Listed),
             });
             if self.boosted_games.insert(p.pid) {
                 self.remember(p.pid);
@@ -1676,6 +1702,7 @@ impl Session {
             optimized: self.optimized.clone(),
             actions: self.actions.iter().cloned().collect(),
             version: env!("CARGO_PKG_VERSION").to_string(),
+            game_hints: self.game_hints.clone(),
         }
         .save();
     }
