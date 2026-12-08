@@ -10,6 +10,25 @@ pub const INSTALL_SUBDIR: &str = r"Programs\Rustle";
 pub const EXE_NAME: &str = "Rustle.exe";
 /// The previous exe, renamed aside while it was still running during an update.
 pub const OLD_EXE_NAME: &str = "Rustle.old.exe";
+
+/// Where an update puts the running exe aside: Rustle.old.exe, or Rustle.old-2.exe and on
+/// when an older one is still held by a process from an earlier version.
+pub fn old_exe_name(n: u32) -> String {
+    if n <= 1 {
+        OLD_EXE_NAME.to_string()
+    } else {
+        format!("Rustle.old-{n}.exe")
+    }
+}
+
+/// An exe an update put aside (any of `old_exe_name`), which may be deleted once unused.
+pub fn is_old_exe(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == "rustle.old.exe"
+        || n.strip_prefix("rustle.old-")
+            .and_then(|r| r.strip_suffix(".exe"))
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
 /// Key under HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall.
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustle";
 pub const UNINSTALL_ARG: &str = "--uninstall";
@@ -127,6 +146,25 @@ pub fn self_delete_command(dir: &str) -> String {
 mod tests {
     use super::*;
     use crate::engine::history::Day;
+
+    #[test]
+    fn put_aside_exes_are_numbered_when_the_first_is_held() {
+        assert_eq!(old_exe_name(1), "Rustle.old.exe");
+        assert_eq!(old_exe_name(2), "Rustle.old-2.exe");
+        for n in 1..5 {
+            assert!(is_old_exe(&old_exe_name(n)));
+        }
+        assert!(is_old_exe("RUSTLE.OLD-12.EXE"));
+        for keep in [
+            "Rustle.exe",
+            "Rustle.new.exe",
+            "Rustle.old-.exe",
+            "Rustle.old-x.exe",
+            "notes.txt",
+        ] {
+            assert!(!is_old_exe(keep), "{keep}");
+        }
+    }
 
     #[test]
     fn cargo_builds_are_dev_builds() {

@@ -11,6 +11,7 @@ welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/c
   GitHub's SHA-256 digest, waits until you are out of game mode, and restarts Rustle by itself.
 - **A tray that tells you more.** Hover it: mode, how many apps rest, what they are held back from,
   and free RAM. Right-click: wake a resting app, optimize RAM now, switch game mode, or update.
+- Installing over a version whose window is still open no longer stops halfway.
 
 ## 0.7.2 (2026-12-07)
 
