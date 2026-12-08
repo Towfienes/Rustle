@@ -1676,6 +1676,49 @@ impl Session {
         .save();
     }
 
+    /// What the tray tooltip needs (the update line is the watcher's to add).
+    pub fn tray_view(&self) -> super::status::TrayView {
+        let (_, r, t) = self.phase_counts();
+        let mem = memory::info();
+        super::status::TrayView {
+            game: self.game.as_ref().map(|g| g.name.clone()),
+            resting: r + t,
+            held_mb: self.held_back_mb(),
+            free_gb: mem.free_gb,
+            total_gb: mem.total_gb,
+            update: None,
+        }
+    }
+
+    /// Resting apps for the tray menu, biggest first, at most 8: (label, menu text).
+    pub fn resting_for_menu(&self) -> Vec<(String, String)> {
+        let mut rows: Vec<(f64, String, String)> = self
+            .units
+            .values()
+            .filter(|u| self.brain.phase(&u.key) != Phase::Working)
+            .map(|u| {
+                let mb = u
+                    .pids
+                    .iter()
+                    .map(|&p| process::working_set(p) as f64)
+                    .sum::<f64>()
+                    / MB;
+                let asleep = if self.consoles.contains_key(&u.key) {
+                    ", asleep"
+                } else {
+                    ""
+                };
+                (
+                    mb,
+                    u.label.clone(),
+                    format!("{} · {mb:.0} MB{asleep}", u.label),
+                )
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        rows.into_iter().take(8).map(|(_, l, t)| (l, t)).collect()
+    }
+
     pub fn phase_counts(&self) -> (usize, usize, usize) {
         let mut c = (0, 0, 0);
         for k in self.units.keys() {

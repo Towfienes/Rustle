@@ -416,6 +416,44 @@ pub fn message_box(text: &str, title: &str, flags: u32) -> i32 {
 }
 
 /// Whether a top-level window with exactly this title exists.
+/// Rustle's own window: titled like it and run by a Rustle exe, so an Explorer folder that
+/// happens to be called "Rustle" is never taken for it. 0 when none is open.
+pub fn rustle_window() -> HWND {
+    let title = wide(crate::ui::WINDOW_TITLE);
+    let mut hwnd = 0;
+    loop {
+        hwnd = unsafe { FindWindowExW(0, hwnd, std::ptr::null(), title.as_ptr()) };
+        if hwnd == 0 {
+            return 0;
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        let exe = super::process::image_path(pid).unwrap_or_default();
+        let name = exe
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if name.starts_with("rustle") && name.ends_with(".exe") {
+            return hwnd;
+        }
+    }
+}
+
+/// Close Rustle's window and wait (up to 10 s) for it to go. False if none was open.
+pub fn close_rustle_window() -> bool {
+    let hwnd = rustle_window();
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(10) && rustle_window() != 0 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    true
+}
+
 pub fn window_open(title: &str) -> bool {
     unsafe { FindWindowW(std::ptr::null(), wide(title).as_ptr()) != 0 }
 }
@@ -520,6 +558,16 @@ mod tests {
                 .all(|(_, d)| d.iter().all(|x| !x.starts_with('+'))),
             "load-order groups are left out"
         );
+    }
+
+    /// Manual: open a window first (`RUSTLE_NO_ELEVATE=1 target\release\Rustle.exe`), then
+    /// `cargo test closes_the_rustle_window -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn closes_the_rustle_window() {
+        assert_ne!(rustle_window(), 0, "open a Rustle window first");
+        assert!(close_rustle_window());
+        assert_eq!(rustle_window(), 0, "gone");
     }
 
     #[test]

@@ -312,6 +312,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 c.start_with_windows = before_auto;
             }
         }
+        changed |= row(
+            ui,
+            "Check for updates",
+            "Once a day Rustle asks GitHub whether a newer version is out. Nothing about your PC is sent; updating is always your click.",
+            &mut c.check_updates,
+        );
         let before = c.skip_uac;
         if row(
             ui,

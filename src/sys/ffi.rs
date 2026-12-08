@@ -486,6 +486,7 @@ unsafe extern "system" {
     pub fn DestroyIcon(icon: HICON) -> BOOL;
     pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: u32) -> i32;
     pub fn FindWindowW(class: *const u16, title: *const u16) -> HWND;
+    pub fn FindWindowExW(parent: HWND, after: HWND, class: *const u16, title: *const u16) -> HWND;
     pub fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
     pub fn GetSystemMetrics(index: i32) -> i32;
     pub fn SystemParametersInfoW(
@@ -732,4 +733,22 @@ pub struct STICKYKEYS {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub fn GetSystemPowerStatus(status: *mut SYSTEM_POWER_STATUS) -> BOOL;
+}
+
+// ---- SHA-256 (update downloads) ----
+
+/// CNG's built-in SHA-256 algorithm handle (Windows 10 and later).
+pub const BCRYPT_SHA256_ALG_HANDLE: usize = 0x41;
+
+#[link(name = "bcrypt")]
+unsafe extern "system" {
+    pub fn BCryptHash(
+        alg: usize,
+        secret: *const u8,
+        secret_len: u32,
+        input: *const u8,
+        input_len: u32,
+        output: *mut u8,
+        output_len: u32,
+    ) -> i32;
 }

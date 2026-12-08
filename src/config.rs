@@ -120,6 +120,8 @@ pub struct Config {
     /// Read Claude Code's own state through hooks Rustle adds to ~/.claude/settings.json
     /// (backed up first; off by default, the user switches it on).
     pub claude_hooks: bool,
+    /// Ask GitHub once a day whether a newer Rustle is out (sends nothing about this PC).
+    pub check_updates: bool,
     /// Game mode ends after every game has been gone this long.
     pub game_gone_prompt_secs: u64,
     /// Turn game mode on by itself when a game starts.
@@ -269,6 +271,7 @@ impl Default for Config {
             trim_background_on_start: true,
             unload_local_ai: true,
             claude_hooks: false,
+            check_updates: true,
             game_gone_prompt_secs: 120,
             game_mode_auto: true,
             everyday_level: RestLevel::Balanced,

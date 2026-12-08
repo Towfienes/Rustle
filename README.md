@@ -42,6 +42,10 @@ or it starts working again, everything returns to normal in about a second.
 
 - **Always on, zero setup.** Rustle starts with Windows and watches from the tray, using about 2 MB
   of private memory. The window opens on demand; closing it frees its memory.
+- **The tray tells you what is going on.** Hover it for the mode, what rests, what is held back and
+  free RAM; right-click to wake a resting app, optimize RAM or switch game mode.
+- **Updates in one click.** A new version shows up in the tray, a one-time notice and the window;
+  Update now downloads, checks and installs it, then restarts Rustle by itself.
 - **Game mode turns itself on.** When a game from Steam, Epic, Riot, Xbox, Roblox, GOG, EA or Ubisoft
   starts, or an app fills the screen for a while, Rustle frees memory from every other process,
   closes updaters and helpers, pauses nine background services (Search indexing, SysMain, the print
@@ -244,7 +248,11 @@ tab sleep is one. Turn tab sleep off in Settings and the message goes away.
 **Does it turn off Windows Defender?** No. The Debloat tab can add your game folders to Defender's
 exclusions, so scans do not slow down game loading. Protection stays on.
 
-**Does it phone home?** No. There is no network code in Rustle at all.
+**Does it phone home?** No. Once a day Rustle asks GitHub whether a newer version is out
+(Settings can turn this off); nothing about your PC is sent. Updating is always your click: Rustle
+downloads the new exe from its GitHub releases, checks it against GitHub's SHA-256 digest, and
+installs it once you are out of game mode. It uses Windows' own `curl.exe`; there is no other
+network code and no telemetry.
 
 ## License
 
