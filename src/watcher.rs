@@ -132,6 +132,8 @@ pub fn run() {
                 match e {
                     TrayEvent::Open | TrayEvent::BalloonClicked => open_window(&mut opened_at),
                     TrayEvent::Restore => {
+                        // Quit means all of Rustle: the window goes too
+                        system::close_rustle_window();
                         why = "Quit in the tray menu";
                         break 'outer;
                     }

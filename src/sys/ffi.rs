@@ -486,6 +486,7 @@ unsafe extern "system" {
     pub fn DestroyIcon(icon: HICON) -> BOOL;
     pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: u32) -> i32;
     pub fn FindWindowW(class: *const u16, title: *const u16) -> HWND;
+    pub fn FindWindowExW(parent: HWND, after: HWND, class: *const u16, title: *const u16) -> HWND;
     pub fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
     pub fn GetSystemMetrics(index: i32) -> i32;
     pub fn SystemParametersInfoW(

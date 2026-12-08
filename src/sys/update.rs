@@ -152,7 +152,10 @@ pub fn run() {
     }
 
     set_progress(v, "Installing", "");
-    close_window();
+    if super::system::close_rustle_window() {
+        // the one-window lock goes with the process, a moment after the window
+        std::thread::sleep(Duration::from_millis(500));
+    }
     // The new exe copies itself over this one (renamed aside while it runs), then opens the
     // window, which restarts the watcher because its version differs.
     if std::process::Command::new(&file).spawn().is_err() {
@@ -196,26 +199,6 @@ fn download_checked(
         return Err("The download did not match GitHub's checksum, so it was not installed.");
     }
     Ok(file)
-}
-
-/// Close an open Rustle window and wait for it to go, so the new one can open.
-fn close_window() {
-    let title = wide(crate::ui::WINDOW_TITLE);
-    unsafe {
-        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-        if hwnd == 0 {
-            return;
-        }
-        PostMessageW(hwnd, WM_CLOSE, 0, 0);
-    }
-    let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_secs(10)
-        && unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) } != 0
-    {
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    // the one-window lock goes with the process, a moment after the window
-    std::thread::sleep(Duration::from_millis(500));
 }
 
 #[cfg(test)]
