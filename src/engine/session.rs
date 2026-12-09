@@ -176,6 +176,7 @@ struct Console {
     settles: std::time::Instant,
     /// One bit per recent poll (newest lowest) that saw console work over WAKE_CYCLES.
     recent: u8,
+    gate: PeekGate,
 }
 
 /// The terminal stays busy for a moment after its agent freezes (the last frame drains);
@@ -196,12 +197,65 @@ fn typed(delta: u64, settling: bool, recent: u8) -> bool {
     !settling && (delta > SURE_CYCLES || (recent & TYPING_WINDOW).count_ones() >= 2)
 }
 
-/// Does this poll's console work call for a look at the input queue? Only when the console
-/// did something: an idle one reads 0 in 195 of 196 polls, so no helper runs for it. Input to
-/// a frozen raw-mode agent costs the host 0.08-0.26 M cycles, no different from an idle blip,
-/// so the cycle test alone cannot see it; the queue can.
-fn peek_needed(delta: u64, settling: bool) -> bool {
-    !settling && delta > 0
+/// Polls (0.5 s each) after a helper run that only absorb: the attach leaves one burst of
+/// work in the console host, 130-175 K cycles on Orca's OpenConsole, always in the third poll
+/// after the run (measured 70 times). Looking at it as input made every peek cause the next.
+const HOLD_POLLS: u8 = 4;
+
+/// More than the residue ever was: work this big in a hold is input, not the attach.
+const RESIDUE_MAX: u64 = 200_000;
+
+/// What to do with this poll of a sleeping agent's console.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    /// Nothing to see, or the console is still draining the last frame.
+    Idle,
+    /// Re-baseline only: the helper's own residue may land here.
+    Absorb,
+    /// Look at the input queue.
+    Peek,
+}
+
+/// When to look at the input queue. Input to a frozen raw-mode agent costs the host
+/// 0.08-0.26 M cycles, no different from an idle blip, so the cycle test alone cannot see
+/// it; the queue can. Only when the console did something (an idle one reads 0 in 195 of 196
+/// polls), and never while the last peek's residue is landing. Queued input stays queued,
+/// so a hold only delays: if it saw more than residue (two busy polls, or one over
+/// `RESIDUE_MAX`), one more look follows it.
+#[derive(Default)]
+struct PeekGate {
+    hold: u8,
+    busy: u8,
+    biggest: u64,
+    owed: bool,
+}
+
+impl PeekGate {
+    /// A helper just ran.
+    fn peeked(&mut self) {
+        *self = PeekGate {
+            hold: HOLD_POLLS,
+            ..PeekGate::default()
+        };
+    }
+
+    fn poll(&mut self, delta: u64, settling: bool) -> Look {
+        if settling {
+            return Look::Idle;
+        }
+        if self.hold > 0 {
+            self.hold -= 1;
+            self.busy += (delta > 0) as u8;
+            self.biggest = self.biggest.max(delta);
+            self.owed = self.busy >= 2 || self.biggest > RESIDUE_MAX;
+            return Look::Absorb;
+        }
+        if delta > 0 || std::mem::take(&mut self.owed) {
+            Look::Peek
+        } else {
+            Look::Idle
+        }
+    }
 }
 
 /// Console work that means someone typed, clicked into or resized the terminal. An idle
@@ -1545,6 +1599,7 @@ impl Session {
                 cycles,
                 settles: std::time::Instant::now() + SETTLE,
                 recent: 0,
+                gate: PeekGate::default(),
             },
         );
         true
@@ -1563,18 +1618,22 @@ impl Session {
                 Some((cy, created)) if created == c.created => {
                     let settling = std::time::Instant::now() < c.settles;
                     let delta = cy.saturating_sub(c.cycles);
-                    c.recent = (c.recent << 1) | (delta > WAKE_CYCLES) as u8;
                     c.cycles = cy;
-                    if typed(delta, settling, c.recent) {
+                    let look = c.gate.poll(delta, settling);
+                    // a peek's residue is not typing, so it never counts toward `recent`
+                    let work = look != Look::Absorb && delta > WAKE_CYCLES;
+                    c.recent = (c.recent << 1) | work as u8;
+                    if look != Look::Absorb && typed(delta, settling, c.recent) {
                         woke.push((*k, "its terminal got input"));
-                    } else if peek_needed(delta, settling) {
+                    } else if look == Look::Peek {
                         if console::key_waiting(c.root) {
                             woke.push((*k, "you typed in its terminal"));
                         }
-                        // attaching costs the host 0.4-12 M cycles: not input next poll
+                        // attaching costs the host 0.4-1 M cycles: not input next poll
                         if let Some((cy, _)) = process::cpu_cycles(c.pid) {
                             c.cycles = cy;
                         }
+                        c.gate.peeked();
                     }
                 }
                 // its terminal closed: never leave the agent frozen
@@ -2001,17 +2060,56 @@ mod settle_tests {
         })
     }
 
+    /// Replays polls (deltas in K cycles, `-` = settling) through the gate; true = a peek per poll.
+    fn looks(gate: &mut PeekGate, deltas: &[u64]) -> Vec<Look> {
+        deltas.iter().map(|d| gate.poll(*d, false)).collect()
+    }
+
     #[test]
     fn the_queue_is_only_looked_at_when_the_console_did_something() {
-        assert!(!peek_needed(0, false), "an idle console: no helper");
-        assert!(
-            !peek_needed(5_000_000, true),
-            "still draining the last frame"
+        let mut g = PeekGate::default();
+        assert_eq!(g.poll(0, false), Look::Idle, "an idle console: no helper");
+        assert_eq!(
+            g.poll(5_000_000, true),
+            Look::Idle,
+            "draining the last frame"
         );
-        assert!(
-            peek_needed(80_000, false),
-            "a key to a frozen agent costs this much"
-        );
+        assert_eq!(g.poll(80_000, false), Look::Peek, "a key to a frozen agent");
+    }
+
+    #[test]
+    fn a_peeks_residue_does_not_cause_the_next_peek() {
+        // measured on Orca: one 130-175 K burst, third poll after the helper
+        let mut g = PeekGate::default();
+        g.peeked();
+        let l = looks(&mut g, &[0, 0, 175_000, 0, 0, 0]);
+        assert_eq!(l[..4], [Look::Absorb; 4]);
+        assert!(l[4..].iter().all(|x| *x == Look::Idle), "nothing owed");
+    }
+
+    #[test]
+    fn input_during_a_hold_is_looked_at_once_the_hold_ends() {
+        let mut g = PeekGate::default();
+        g.peeked();
+        // a paste lands with the residue
+        let l = looks(&mut g, &[0, 0, 420_000, 0, 0]);
+        assert_eq!(l[4], Look::Peek);
+        // a key in a quiet slot, plus the residue
+        g.peeked();
+        let l = looks(&mut g, &[90_000, 0, 140_000, 0, 0]);
+        assert_eq!(l[4], Look::Peek);
+        // and only once
+        g.peeked();
+        looks(&mut g, &[0, 0, 0, 0]);
+        assert_eq!(g.poll(0, false), Look::Idle);
+    }
+
+    #[test]
+    fn a_hold_does_not_hide_later_console_work() {
+        let mut g = PeekGate::default();
+        g.peeked();
+        looks(&mut g, &[0, 0, 150_000, 0]);
+        assert_eq!(g.poll(130_000, false), Look::Peek);
     }
 
     #[test]
