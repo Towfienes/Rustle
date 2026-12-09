@@ -760,3 +760,55 @@ unsafe extern "system" {
         output_len: u32,
     ) -> i32;
 }
+
+// ---- console input (peek at what a terminal has queued, `sys::console`) ----
+pub const GENERIC_READ: u32 = 0x8000_0000;
+pub const GENERIC_WRITE: u32 = 0x4000_0000;
+pub const FILE_SHARE_READ: u32 = 1;
+pub const FILE_SHARE_WRITE: u32 = 2;
+pub const OPEN_EXISTING: u32 = 3;
+pub const KEY_EVENT: u16 = 0x0001;
+
+/// `INPUT_RECORD`: event type, 2 bytes of padding, then a 16-byte union. `data` holds the
+/// union's bytes; for a key event the first 4 are `bKeyDown` (a BOOL).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct INPUT_RECORD {
+    pub event_type: u16,
+    _pad: u16,
+    pub data: [u32; 4],
+}
+
+impl INPUT_RECORD {
+    /// `Event.KeyEvent.bKeyDown`
+    pub fn key_down(&self) -> bool {
+        self.data[0] != 0
+    }
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    pub fn AttachConsole(pid: u32) -> BOOL;
+    pub fn FreeConsole() -> BOOL;
+    pub fn GetNumberOfConsoleInputEvents(h: HANDLE, count: *mut u32) -> BOOL;
+    pub fn PeekConsoleInputW(h: HANDLE, buf: *mut INPUT_RECORD, len: u32, read: *mut u32) -> BOOL;
+    pub fn CreateFileW(
+        name: *const u16,
+        access: u32,
+        share: u32,
+        security: *const c_void,
+        disposition: u32,
+        flags: u32,
+        template: HANDLE,
+    ) -> HANDLE;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_record_is_what_windows_expects() {
+        assert_eq!(std::mem::size_of::<INPUT_RECORD>(), 20);
+    }
+}

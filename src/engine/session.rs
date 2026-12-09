@@ -19,7 +19,7 @@ fn unix_ms() -> u64 {
 }
 use crate::config::{Config, any_matches};
 use crate::sys::ffi::{BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
-use crate::sys::{browsers, memory, process, system};
+use crate::sys::{browsers, console, memory, process, system};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
@@ -167,6 +167,9 @@ pub struct Session {
 
 struct Console {
     pid: u32,
+    /// The agent's frozen root: a process attached to this console, which the host is not.
+    /// The peek helper attaches through it.
+    root: u32,
     created: u64,
     cycles: u64,
     /// Until then the console is still flushing the agent's last output: not input.
@@ -191,6 +194,14 @@ const TYPING_WINDOW: u8 = 0b11_1111;
 /// holds this poll (lowest bit).
 fn typed(delta: u64, settling: bool, recent: u8) -> bool {
     !settling && (delta > SURE_CYCLES || (recent & TYPING_WINDOW).count_ones() >= 2)
+}
+
+/// Does this poll's console work call for a look at the input queue? Only when the console
+/// did something: an idle one reads 0 in 195 of 196 polls, so no helper runs for it. Input to
+/// a frozen raw-mode agent costs the host 0.08-0.26 M cycles, no different from an idle blip,
+/// so the cycle test alone cannot see it; the queue can.
+fn peek_needed(delta: u64, settling: bool) -> bool {
+    !settling && delta > 0
 }
 
 /// Console work that means someone typed, clicked into or resized the terminal. An idle
@@ -1529,6 +1540,7 @@ impl Session {
             unit.key,
             Console {
                 pid: console,
+                root,
                 created: con_created,
                 cycles,
                 settles: std::time::Instant::now() + SETTLE,
@@ -1552,20 +1564,27 @@ impl Session {
                     let settling = std::time::Instant::now() < c.settles;
                     let delta = cy.saturating_sub(c.cycles);
                     c.recent = (c.recent << 1) | (delta > WAKE_CYCLES) as u8;
+                    c.cycles = cy;
                     if typed(delta, settling, c.recent) {
-                        woke.push(*k);
-                    } else {
-                        c.cycles = cy;
+                        woke.push((*k, "its terminal got input"));
+                    } else if peek_needed(delta, settling) {
+                        if console::key_waiting(c.root) {
+                            woke.push((*k, "you typed in its terminal"));
+                        }
+                        // attaching costs the host 0.4-12 M cycles: not input next poll
+                        if let Some((cy, _)) = process::cpu_cycles(c.pid) {
+                            c.cycles = cy;
+                        }
                     }
                 }
                 // its terminal closed: never leave the agent frozen
-                _ => woke.push(*k),
+                _ => woke.push((*k, "its terminal got input")),
             }
         }
         let now = self.now();
-        for k in &woke {
+        for (k, why) in &woke {
             self.brain.force(*k, Phase::Working, now);
-            self.wake_because(*k, "its terminal got input");
+            self.wake_because(*k, why);
         }
         if !woke.is_empty() {
             self.file.save();
@@ -1980,6 +1999,19 @@ mod settle_tests {
             recent = (recent << 1) | (delta > WAKE_CYCLES) as u8;
             typed(delta, false, recent)
         })
+    }
+
+    #[test]
+    fn the_queue_is_only_looked_at_when_the_console_did_something() {
+        assert!(!peek_needed(0, false), "an idle console: no helper");
+        assert!(
+            !peek_needed(5_000_000, true),
+            "still draining the last frame"
+        );
+        assert!(
+            peek_needed(80_000, false),
+            "a key to a frozen agent costs this much"
+        );
     }
 
     #[test]
