@@ -36,9 +36,10 @@ pub struct CleanState {
     targets: Option<Vec<Target>>,
     rx: Option<Receiver<Done>>,
     busy: Option<&'static str>,
-    /// Safe targets the user unticked, and review targets the user ticked.
+    /// Pre-ticked targets the user unticked, and the others (review ones, the Recycle Bin)
+    /// the user ticked.
     safe_off: HashSet<String>,
-    review_on: HashSet<String>,
+    opted_in: HashSet<String>,
     selected: Option<String>,
     hold_from: Option<f64>,
     result: Option<String>,
@@ -59,11 +60,7 @@ impl CleanState {
     pub fn badge(&self) -> String {
         match &self.targets {
             Some(t) => {
-                let safe: u64 = t
-                    .iter()
-                    .filter(|x| x.tier == Tier::Safe)
-                    .map(|x| x.bytes)
-                    .sum();
+                let safe: u64 = t.iter().filter(|x| x.pre_ticked()).map(|x| x.bytes).sum();
                 if safe > 0 {
                     fmt_bytes(safe)
                 } else {
@@ -72,6 +69,25 @@ impl CleanState {
             }
             None if self.busy.is_some() => "…".into(),
             None => String::new(),
+        }
+    }
+
+    fn on(&self, t: &Target) -> bool {
+        if t.pre_ticked() {
+            !self.safe_off.contains(&t.id)
+        } else {
+            self.opted_in.contains(&t.id)
+        }
+    }
+
+    fn flip(&mut self, t: &Target) {
+        let set = if t.pre_ticked() {
+            &mut self.safe_off
+        } else {
+            &mut self.opted_in
+        };
+        if !set.remove(&t.id) {
+            set.insert(t.id.clone());
         }
     }
 
@@ -135,7 +151,7 @@ impl CleanState {
         match msg {
             Done::Found(t) => {
                 // ticks only survive for targets that are still there
-                self.review_on.retain(|id| t.iter().any(|x| &x.id == id));
+                self.opted_in.retain(|id| t.iter().any(|x| &x.id == id));
                 self.targets = Some(t);
             }
             Done::Cleaned(o, how) => {
@@ -159,7 +175,7 @@ impl CleanState {
                     msg.push_str(&too_big_note(o.too_big));
                 }
                 self.result = Some(msg);
-                self.review_on.clear();
+                self.opted_in.clear();
                 self.targets = None;
                 self.find(ctx);
             }
@@ -188,7 +204,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let review: Vec<&Target> = targets.iter().filter(|t| t.tier == Tier::Review).collect();
     let safe_ready: u64 = safe
         .iter()
-        .filter(|t| t.blocked.is_none() && !st.safe_off.contains(&t.id))
+        .filter(|t| t.blocked.is_none() && st.on(t))
         .map(|t| t.bytes)
         .sum();
     let chip = (safe_ready > 0).then(|| format!("{} safe to clean", fmt_bytes(safe_ready)));
@@ -233,8 +249,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         return;
     }
 
-    let side_w = 320.0;
-    let main_w = (ui.available_width() - side_w - 16.0).max(420.0);
+    let side_w = side_width(ui.available_width(), 320.0);
+    // allocate_ui leaves item_spacing after the main column, and add_space puts the gap on top
+    let main_w = ui.available_width() - side_w - 16.0 - ui.spacing().item_spacing.x;
     ui.horizontal_top(|ui| {
         ui.allocate_ui(vec2(main_w, 0.0), |ui| {
             ui.vertical(|ui| {
@@ -297,6 +314,7 @@ fn row(ui: &mut Ui, t: &Target, on: bool, selected: bool) -> (bool, bool) {
     let text_w = (rect.width() - 42.0 - 110.0).max(60.0);
     let color = if blocked { FAINT } else { TEXT };
     let g = elide(ui, &t.title, FontId::new(13.5, semibold()), text_w, color);
+    let mut cut = g.text() != t.title;
     ui.painter().galley(pos2(x, rect.top() + 9.0), g, color);
     let sub = t.blocked.clone().unwrap_or_else(|| t.detail.clone());
     let g = elide(
@@ -306,6 +324,7 @@ fn row(ui: &mut Ui, t: &Target, on: bool, selected: bool) -> (bool, bool) {
         text_w,
         if blocked { WARN } else { FAINT },
     );
+    cut |= g.text() != sub;
     ui.painter().galley(pos2(x, rect.top() + 29.0), g, FAINT);
     ui.painter().text(
         pos2(rect.right() - 12.0, rect.center().y),
@@ -314,6 +333,11 @@ fn row(ui: &mut Ui, t: &Target, on: bool, selected: bool) -> (bool, bool) {
         FontId::new(13.5, medium()),
         if blocked { FAINT } else { TEXT },
     );
+    let resp = if cut {
+        resp.on_hover_text(format!("{}\n{sub}", t.title))
+    } else {
+        resp
+    };
     (tick.clicked() && !blocked, resp.clicked())
 }
 
@@ -324,21 +348,16 @@ fn safe_card(ui: &mut Ui, st: &mut CleanState, safe: &[&Target], ready: u64) {
             ui.add_space(4.0);
             title(ui, "Rebuilt by Windows and your apps");
         });
-        ui.label(dim("Nothing of yours is in here. Cleaned for good, no Recycle Bin.").size(12.5));
+        ui.label(dim("Cleaned for good. Your Recycle Bin only if you tick it.").size(12.5));
         ui.add_space(8.0);
         if safe.is_empty() {
             ui.label(dim("Nothing to clean right now."));
         }
         for t in safe {
-            let on = !st.safe_off.contains(&t.id);
             let sel = st.selected.as_deref() == Some(t.id.as_str());
-            let (toggle, clicked) = row(ui, t, on, sel);
+            let (toggle, clicked) = row(ui, t, st.on(t), sel);
             if toggle {
-                if on {
-                    st.safe_off.insert(t.id.clone());
-                } else {
-                    st.safe_off.remove(&t.id);
-                }
+                st.flip(t);
             }
             if clicked {
                 st.selected = Some(t.id.clone());
@@ -349,7 +368,7 @@ fn safe_card(ui: &mut Ui, st: &mut CleanState, safe: &[&Target], ready: u64) {
         if button(ui, &label, Tone::Primary, ready > 0 && st.busy.is_none()).clicked() {
             let picked: Vec<Target> = safe
                 .iter()
-                .filter(|t| t.blocked.is_none() && !st.safe_off.contains(&t.id))
+                .filter(|t| t.blocked.is_none() && st.on(t))
                 .map(|t| (*t).clone())
                 .collect();
             let ctx = ui.ctx().clone();
@@ -377,15 +396,10 @@ fn review_card(ui: &mut Ui, st: &mut CleanState, review: &[&Target]) {
                 ui.add_space(6.0);
                 eyebrow(ui, group);
             }
-            let on = st.review_on.contains(&t.id);
             let sel = st.selected.as_deref() == Some(t.id.as_str());
-            let (toggle, clicked) = row(ui, t, on, sel);
+            let (toggle, clicked) = row(ui, t, st.on(t), sel);
             if toggle {
-                if on {
-                    st.review_on.remove(&t.id);
-                } else {
-                    st.review_on.insert(t.id.clone());
-                }
+                st.flip(t);
             }
             if clicked {
                 st.selected = Some(t.id.clone());
@@ -393,13 +407,13 @@ fn review_card(ui: &mut Ui, st: &mut CleanState, review: &[&Target]) {
         }
         let picked: Vec<Target> = review
             .iter()
-            .filter(|t| st.review_on.contains(&t.id))
+            .filter(|t| st.on(t))
             .map(|t| (*t).clone())
             .collect();
         let bytes: u64 = picked.iter().map(|t| t.bytes).sum();
         ui.add_space(10.0);
         let idle = st.busy.is_none();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if button(ui, "Move to Recycle Bin", Tone::Quiet, idle && bytes > 0).clicked() {
                 let ctx = ui.ctx().clone();
                 st.run(&ctx, picked.clone(), How::RecycleBin);
@@ -478,7 +492,11 @@ fn side(ui: &mut Ui, st: &CleanState, targets: &[Target]) {
                 ui.available_width(),
                 DIM,
             );
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+            let (r, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+            if g.text() != l {
+                resp.on_hover_text(l);
+            }
             ui.painter().galley(r.min, g, DIM);
         }
         if let What::Paths { paths, .. } = &t.what
@@ -632,6 +650,7 @@ fn apps_card(ui: &mut Ui, st: &mut CleanState) {
             let x = rect.left() + 12.0;
             let text_w = (rect.width() - 12.0 - 220.0).max(60.0);
             let g = elide(ui, &a.name, FontId::new(13.5, semibold()), text_w, TEXT);
+            let mut cut = g.text() != a.name;
             ui.painter().galley(pos2(x, rect.top() + 9.0), g, TEXT);
             let when = match (known, a.last_used) {
                 (true, Some(t)) => ago(t),
@@ -657,7 +676,11 @@ fn apps_card(ui: &mut Ui, st: &mut CleanState) {
                 text_w,
                 FAINT,
             );
+            cut |= g.text() != sub;
             ui.painter().galley(pos2(x, rect.top() + 29.0), g, FAINT);
+            if cut {
+                resp.on_hover_text(format!("{}\n{sub}", a.name));
+            }
             if a.bytes > 0 && !st.uninstalling.contains_key(&a.name) {
                 ui.painter().text(
                     pos2(rect.right() - 112.0, rect.center().y),
@@ -755,11 +778,6 @@ fn progress_card(ui: &mut Ui, st: &CleanState) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(
-                RichText::new(format!("Cleaning {current}"))
-                    .size(15.0)
-                    .family(semibold()),
-            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{:.0}%", shown * 100.0))
@@ -767,6 +785,12 @@ fn progress_card(ui: &mut Ui, st: &CleanState) {
                         .family(medium())
                         .color(ACCENT),
                 );
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let doing = RichText::new(format!("Cleaning {current}"))
+                        .size(15.0)
+                        .family(semibold());
+                    ui.add(egui::Label::new(doing).truncate());
+                });
             });
         });
         ui.add_space(10.0);
@@ -796,4 +820,30 @@ fn progress_card(ui: &mut Ui, st: &CleanState) {
         )));
     });
     ctx.request_repaint_after(std::time::Duration::from_millis(33));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_recycle_bin_starts_unticked() {
+        let bin = Target {
+            id: "recycle".into(),
+            tier: Tier::Safe,
+            group: "",
+            title: "Recycle Bin".into(),
+            detail: String::new(),
+            bytes: 1,
+            files: 1,
+            blocked: None,
+            what: What::RecycleBin,
+        };
+        let mut st = CleanState::default();
+        assert!(!st.on(&bin));
+        st.flip(&bin);
+        assert!(st.on(&bin), "still deletable by hand");
+        st.flip(&bin);
+        assert!(!st.on(&bin));
+    }
 }

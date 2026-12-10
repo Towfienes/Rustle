@@ -264,10 +264,9 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
             .partition(|u| u.phase != Some(Phase::Working));
         let r: f64 = resting.iter().map(|u| u.ram_mb).sum();
         let w: f64 = working.iter().map(|u| u.ram_mb).sum();
-        if resting.is_empty() || working.is_empty() || r + w <= 0.0 {
+        if resting.is_empty() {
             continue;
         }
-        let share = r / (r + w);
         let rest_state = if resting.iter().all(|u| u.asleep) {
             State::Asleep
         } else if resting.iter().any(|u| u.phase == Some(Phase::Resting)) {
@@ -275,18 +274,23 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
         } else {
             State::Trimmed
         };
+        let word = if rest_state == State::Asleep {
+            "asleep"
+        } else {
+            "resting"
+        };
+        let title = format!("{} · {} {word}", t.title, resting.len());
+        if working.is_empty() {
+            // the whole group rests: one tile, and it says how many
+            if resting.len() > 1 {
+                t.title = title;
+            }
+            continue;
+        }
+        let share = r / (r + w).max(f64::MIN_POSITIVE);
         split.push(Tile {
             key: format!("{}-resting", t.key),
-            title: format!(
-                "{} · {} {}",
-                t.title,
-                resting.len(),
-                if rest_state == State::Asleep {
-                    "asleep"
-                } else {
-                    "resting"
-                }
-            ),
+            title,
             state: rest_state,
             ram_mb: t.ram_mb * share,
             units: resting.iter().map(|u| u.label.clone()).collect(),
@@ -323,7 +327,8 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
             members,
         });
     }
-    tiles.retain(|t| t.ram_mb >= 20.0);
+    // a sleeping agent holds a few MB: whatever rests is shown, however small
+    tiles.retain(|t| asleep(t.state) || t.ram_mb >= 20.0);
     fold_small(&mut tiles);
     for t in &mut tiles {
         // Windows and the never-touch list (Defender) are never ended from here
@@ -365,7 +370,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     let tiles = build_tiles(&live, st.as_ref(), &app.cfg);
     let side = if app.mem_selected.is_some() {
-        300.0
+        side_width(ui.available_width(), 300.0)
     } else {
         0.0
     };
@@ -682,7 +687,7 @@ const SHELF_HEAD: f32 = 44.0;
 
 fn shelves_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
     card(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             title(ui, "By app");
             ui.label(dim(
                 "Length is RAM. What Rustle rests sinks to the shelf below and hands memory back.",
@@ -732,7 +737,7 @@ fn shelves_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
             .map(|t| t.ram_mb)
             .sum();
         shelf_head(
-            &p,
+            ui,
             area,
             0.0,
             Icon::Sparkle,
@@ -744,7 +749,7 @@ fn shelves_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
         let head_y =
             ctx.animate_value_with_time(egui::Id::unique("mem-asleep-head"), asleep_head, 0.35);
         shelf_head(
-            &p,
+            ui,
             area,
             head_y,
             Icon::Moon,
@@ -769,7 +774,12 @@ fn shelves_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
                 .interact(rect, id, Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let selected = app.mem_selected.as_deref() == Some(t.key.as_str());
-            paint_row(ui, &p, rect, t, max_ram, selected, resp.hovered(), now);
+            let cut = paint_row(ui, &p, rect, t, max_ram, selected, resp.hovered(), now);
+            let resp = if cut {
+                resp.on_hover_text(format!("{}\n{}", t.title, t.state.label()))
+            } else {
+                resp
+            };
             if resp.clicked() {
                 app.mem_selected = if selected { None } else { Some(t.key.clone()) };
             }
@@ -785,7 +795,7 @@ fn shelves_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
 
 #[allow(clippy::too_many_arguments)]
 fn shelf_head(
-    p: &egui::Painter,
+    ui: &Ui,
     area: Rect,
     y: f32,
     icon: Icon,
@@ -795,25 +805,29 @@ fn shelf_head(
     note: &str,
 ) {
     let mid = area.top() + y + SHELF_HEAD * 0.45;
+    let p = ui.painter();
     draw_icon(p, pos2(area.left() + 8.0, mid), 14.0, icon, color);
     let g = p.layout_no_wrap(name.to_uppercase(), FontId::new(11.5, semibold()), color);
     let x = area.left() + 22.0;
     p.galley(pos2(x, mid - g.size().y / 2.0), g.clone(), color);
     let x = x + g.size().x + 8.0;
-    p.text(
+    let counted = p.text(
         pos2(x, mid),
         Align2::LEFT_CENTER,
         count,
         FontId::new(11.5, medium()),
         FAINT,
     );
-    p.text(
-        pos2(area.right(), mid),
-        Align2::RIGHT_CENTER,
-        note,
-        FontId::new(12.0, FontFamily::Proportional),
-        FAINT,
-    );
+    let font = FontId::new(12.0, FontFamily::Proportional);
+    let g = elide(ui, note, font, area.right() - counted.right() - 12.0, FAINT);
+    let at = pos2(area.right() - g.size().x, mid - g.size().y / 2.0);
+    if g.text() != note {
+        let r = Rect::from_min_size(at, g.size());
+        ui.interact(r, ui.scope_id().with(("shelf-note", name)), Sense::hover())
+            .on_hover_text(note);
+    }
+    p.galley(at, g, FAINT);
+
     let line_y = area.top() + y + SHELF_HEAD - 8.0;
     p.line_segment(
         [pos2(area.left(), line_y), pos2(area.right(), line_y)],
@@ -831,7 +845,7 @@ fn paint_row(
     selected: bool,
     hovered: bool,
     now: f64,
-) {
+) -> bool {
     let ctx = ui.ctx();
     let id = egui::Id::unique(("shelf-row", &t.key));
     // the colour turns as the state changes: copper rusting to verdigris when an app rests
@@ -869,28 +883,30 @@ fn paint_row(
     }
     let mid = rect.center().y;
     // name and what Rustle is doing with it
-    let name_w = 210.0_f32.min(rect.width() * 0.32);
+    let name_w = 210.0_f32.min(rect.width() * 0.4);
     p.circle_filled(pos2(rect.left() + 6.0, mid), 4.0, color);
-    let name = p.layout(
-        t.title.clone(),
-        FontId::new(13.5, semibold()),
-        TEXT,
-        f32::INFINITY,
-    );
-    let name = clip_galley(
-        p,
-        name,
+    let name = elide(
+        ui,
         &t.title,
-        name_w - 22.0,
         FontId::new(13.5, semibold()),
+        name_w - 22.0,
+        TEXT,
     );
+    let mut cut = name.text() != t.title;
     p.galley(pos2(rect.left() + 18.0, mid - 15.0), name, TEXT);
-    p.text(
-        pos2(rect.left() + 18.0, mid + 8.0),
-        Align2::LEFT_CENTER,
+    let sub_color = mix(FAINT, color, 0.55);
+    let sub = elide(
+        ui,
         t.state.label(),
         FontId::new(11.5, FontFamily::Proportional),
-        mix(FAINT, color, 0.55),
+        name_w - 22.0,
+        sub_color,
+    );
+    cut |= sub.text() != t.state.label();
+    p.galley(
+        pos2(rect.left() + 18.0, mid + 8.0 - sub.size().y / 2.0),
+        sub,
+        sub_color,
     );
 
     // the bar: its length is RAM and it glides when the number moves
@@ -923,9 +939,10 @@ fn paint_row(
             4.0,
             mix(SURFACE_HI, REST, 0.35).gamma_multiply(a),
         );
+        // above the bar's old end: beside it, it ran under the number
         p.text(
-            pos2(bar.left() + gw + 8.0, mid),
-            Align2::LEFT_CENTER,
+            pos2(bar.left() + gw.max(64.0), bar.top() - 2.0),
+            Align2::RIGHT_BOTTOM,
             format!("-{}", fmt_mb(ghost_from - t.ram_mb)),
             FontId::new(12.0, medium()),
             REST.gamma_multiply(a),
@@ -946,28 +963,7 @@ fn paint_row(
         FontId::new(14.0, medium()),
         TEXT,
     );
-}
-
-/// The galley, or a copy cut to fit `max_w` with an ellipsis.
-fn clip_galley(
-    p: &egui::Painter,
-    g: std::sync::Arc<egui::Galley>,
-    text: &str,
-    max_w: f32,
-    font: FontId,
-) -> std::sync::Arc<egui::Galley> {
-    if g.size().x <= max_w {
-        return g;
-    }
-    let chars: Vec<char> = text.chars().collect();
-    for n in (1..chars.len()).rev() {
-        let s: String = chars[..n].iter().collect::<String>() + "…";
-        let c = p.layout(s, font.clone(), TEXT, f32::INFINITY);
-        if c.size().x <= max_w {
-            return c;
-        }
-    }
-    g
+    cut
 }
 
 fn detail(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
@@ -980,7 +976,7 @@ fn detail(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
     };
     card(ui, |ui| {
         ui.horizontal(|ui| {
-            pill(ui, t.state.label(), t.state.color());
+            // the close cross takes its place first; the pill gets what is left
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -996,6 +992,9 @@ fn detail(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
                 if resp.clicked() {
                     app.mem_selected = None;
                 }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    pill(ui, t.state.label(), t.state.color());
+                });
             });
         });
         ui.add_space(6.0);
@@ -1192,4 +1191,63 @@ fn wide_button(ui: &mut Ui, label: &str, tone: Tone) -> bool {
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::status::UnitStatus;
+
+    /// The AI agents group holding `ram_mb`, with one sleeping 3 MB unit per `asleep` and
+    /// one working unit for the rest.
+    fn shelves(ram_mb: f64, asleep: usize, working: usize) -> Vec<Tile> {
+        let cfg = crate::config::Config::default();
+        let g = cfg.workers[0].clone();
+        let live = Snapshot {
+            apps: vec![AppRow {
+                name: g.processes[0].clone(),
+                display: "Claude Code".into(),
+                kind: Kind::Agent,
+                cpu: 0.0,
+                ram_mb,
+                gpu: 0.0,
+                procs: vec![],
+            }],
+            ..Default::default()
+        };
+        let units = (0..asleep + working)
+            .map(|n| UnitStatus {
+                label: format!("claude #{n}"),
+                group: g.name.clone(),
+                phase: Some(if n < asleep {
+                    Phase::Resting
+                } else {
+                    Phase::Working
+                }),
+                ram_mb: if n < asleep { 3.0 } else { 400.0 },
+                asleep: n < asleep,
+                ..Default::default()
+            })
+            .collect();
+        let st = Status {
+            units,
+            ..Default::default()
+        };
+        build_tiles(&live, Some(&st), &cfg)
+    }
+
+    #[test]
+    fn sleeping_agents_stay_on_the_shelf_however_small() {
+        // all asleep, 12 MB between them
+        let t = shelves(12.0, 4, 0);
+        assert_eq!(t.len(), 1);
+        assert!(asleep(t[0].state));
+        assert_eq!(t[0].title, "AI agents · 4 asleep");
+        // one asleep beside a working one: a few MB of a big group
+        let t = shelves(403.0, 1, 1);
+        let rested: Vec<&Tile> = t.iter().filter(|t| asleep(t.state)).collect();
+        assert_eq!(rested.len(), 1);
+        assert_eq!(rested[0].units, ["claude #0"]);
+        assert!(rested[0].ram_mb < 20.0);
+    }
 }

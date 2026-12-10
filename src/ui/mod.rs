@@ -565,13 +565,20 @@ impl App {
                 format!("{} · watching {} apps", s.level.label(), s.units.len()),
             ),
         };
-        p.text(
-            pos2(rect.left() + 38.0, rect.top() + 12.0),
-            Align2::LEFT_TOP,
-            head,
+        // a long game name stops short of the chevron
+        let head_g = elide(
+            ui,
+            &head,
             FontId::new(14.0, semibold()),
+            rect.width() - 38.0 - 28.0,
             color,
         );
+        let tip = if head_g.text() == head {
+            "Mode and rest level".to_string()
+        } else {
+            format!("{head}\nMode and rest level")
+        };
+        p.galley(pos2(rect.left() + 38.0, rect.top() + 12.0), head_g, color);
         p.text(
             pos2(rect.left() + 38.0, rect.top() + 32.0),
             Align2::LEFT_TOP,
@@ -584,7 +591,7 @@ impl App {
         let c = pos2(rect.right() - 16.0, rect.center().y);
         let open_menu = resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Mode and rest level")
+            .on_hover_text(tip)
             .clicked();
         let chev = if hover { TEXT } else { FAINT };
         let flip = if self.mode_menu { -1.0 } else { 1.0 };
@@ -859,13 +866,18 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(Margin {
                 left: 32,
-                right: 32,
+                right: 18,
                 top: 26,
                 bottom: 20,
             }))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
+                    // the rest of the right margin, inside: the scroll bar floats there, not on the cards
+                    .content_margin(Margin {
+                        right: 14,
+                        ..Margin::ZERO
+                    })
                     .show(ui, |ui| {
                         if self.page != Page::Welcome {
                             self.update_banner(ui);

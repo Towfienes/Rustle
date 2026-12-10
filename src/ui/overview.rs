@@ -54,10 +54,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     metrics(app, ui, &live, st.as_ref());
     ui.add_space(14.0);
 
-    let side = 300.0;
+    let side = side_width(ui.available_width(), 300.0);
     let gap = 14.0;
     // card borders sit outside the set width: keep two pixels of slack per column
-    let main_w = (ui.available_width() - side - gap - 4.0).max(420.0);
+    let main_w = ui.available_width() - side - gap - 4.0;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         ui.vertical(|ui| {
@@ -185,7 +185,8 @@ fn metric(
                 ui.horizontal(|ui| {
                     big_number(ui, value, unit, 30.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(sub).size(12.0).color(FAINT));
+                        let sub = RichText::new(sub).size(12.0).color(FAINT);
+                        ui.add(egui::Label::new(sub).truncate());
                     });
                 });
                 ui.add_space(6.0);
@@ -268,16 +269,25 @@ fn status_of(row: &AppRow, st: Option<&Status>) -> (&'static str, Color32) {
 
 fn processes(app: &mut App, ui: &mut Ui, live: &Snapshot, st: Option<&Status>) {
     card(ui, |ui| {
+        let mut filters = |ui: &mut Ui| {
+            if let Some(i) = segmented(ui, &FILTERS, app.filter) {
+                app.filter = i;
+                app.expanded = None;
+            }
+        };
+        let mut beside = false;
         ui.horizontal(|ui| {
             title(ui, "Top processes");
             ui.label(RichText::new(live.process_count.to_string()).color(FAINT));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(i) = segmented(ui, &FILTERS, app.filter) {
-                    app.filter = i;
-                    app.expanded = None;
-                }
-            });
+            // no room next to the title: the filters get their own line
+            beside = ui.available_width() >= segmented_width(ui, &FILTERS);
+            if beside {
+                ui.with_layout(Layout::right_to_left(Align::Center), &mut filters);
+            }
         });
+        if !beside {
+            filters(ui);
+        }
         ui.add_space(10.0);
 
         let w = ui.available_width();
@@ -340,20 +350,34 @@ fn processes(app: &mut App, ui: &mut Ui, live: &Snapshot, st: Option<&Status>) {
     });
 }
 
+/// Column places, from the left of the table. CPU is where its number column starts, memory
+/// where its right-aligned number ends.
 struct Cols {
     status: f32,
     cpu: f32,
+    cpu_bar: f32,
     ram: f32,
     w: f32,
 }
 
+const STATUS_W: f32 = 80.0;
+const CPU_NUM_W: f32 = 40.0;
+const RAM_W: f32 = 60.0;
+
 impl Cols {
+    /// GPU, memory, CPU and Status keep their widths from the right edge; the name takes the
+    /// rest. A narrow table drops CPU's little bar before it squeezes any number.
     fn new(w: f32) -> Cols {
-        // right-aligned numbers: memory and GPU at the end, CPU bar before them
+        let spare = ((w - 460.0) * 0.4).min(120.0);
+        let cpu_bar = if spare >= 30.0 { spare } else { 0.0 };
+        let ram = w - 64.0;
+        let bar_room = if cpu_bar > 0.0 { cpu_bar + 8.0 } else { 0.0 };
+        let cpu = ram - RAM_W - 14.0 - CPU_NUM_W - bar_room;
         Cols {
-            status: w * 0.42,
-            cpu: w * 0.56,
-            ram: w - 64.0,
+            status: cpu - STATUS_W,
+            cpu,
+            cpu_bar,
+            ram,
             w,
         }
     }
@@ -452,7 +476,15 @@ fn process_row(
     };
     // icon and name; the name makes room for the hover actions
     let has_units = st.is_some_and(|s| s.units.iter().any(|u| u.process == row.name));
-    let actions_w = if hovered && has_units { 112.0 } else { 0.0 };
+    let actions = hovered && has_units;
+    // a narrow name column cannot hold them: they take Status' place while hovered
+    let over_status = actions && c.status < 220.0;
+    let name_end = rect.left()
+        + match (actions, over_status) {
+            (true, true) => c.cpu - 118.0,
+            (true, false) => c.status - 126.0,
+            _ => c.status - 14.0,
+        };
     let icon_r = Rect::from_min_size(
         pos2(rect.left() + 10.0, rect.center().y - 11.0),
         vec2(22.0, 22.0),
@@ -465,7 +497,7 @@ fn process_row(
         avatar_at(ui, icon_r, &row.display, tint);
     }
     let name_x = icon_r.right() + 10.0;
-    let name_w = (rect.left() + c.status - 14.0 - actions_w - name_x).max(20.0);
+    let name_w = (name_end - name_x).max(20.0);
     let name_g = elide(
         ui,
         &row.display,
@@ -474,29 +506,32 @@ fn process_row(
         TEXT,
     );
     let used = name_g.size().x;
+    let mut cut = name_g.text() != row.display;
     ui.painter().galley(
         pos2(name_x, rect.center().y - name_g.size().y / 2.0),
         name_g,
         TEXT,
     );
     let count_x = name_x + used + 8.0;
-    if row.procs.len() > 1 && actions_w == 0.0 {
-        let room = rect.left() + c.status - 14.0 - count_x;
+    let count = format!("{} processes", row.procs.len());
+    if row.procs.len() > 1 && !actions {
+        let room = name_end - count_x;
         let g = elide(
             ui,
-            &format!("{} processes", row.procs.len()),
+            &count,
             FontId::new(12.0, FontFamily::Proportional),
             room,
             FAINT,
         );
-        if room > 30.0 {
+        cut |= room <= 50.0 || g.text() != count;
+        if room > 50.0 {
             ui.painter()
                 .galley(pos2(count_x, rect.center().y - g.size().y / 2.0), g, FAINT);
         }
     }
     let p = ui.painter();
     let y = rect.center().y;
-    if !status.is_empty() {
+    if !status.is_empty() && !over_status {
         p.circle_filled(pos2(rect.left() + c.status + 3.0, y), 3.0, scolor);
         p.text(
             pos2(rect.left() + c.status + 12.0, y),
@@ -509,28 +544,29 @@ fn process_row(
     // CPU: number and a short bar
     let cx = rect.left() + c.cpu;
     p.text(
-        pos2(cx + 38.0, y),
+        pos2(cx + CPU_NUM_W, y),
         Align2::RIGHT_CENTER,
         format!("{:.1}%", row.cpu),
         FontId::new(12.5, medium()),
         TEXT,
     );
-    let bar_w = (c.ram - c.cpu - 130.0).clamp(30.0, 120.0);
-    let bar = Rect::from_min_size(pos2(cx + 48.0, y - 2.0), vec2(bar_w, 4.0));
-    p.rect_filled(bar, 2.0, BORDER);
-    let frac = (row.cpu / 100.0)
-        .clamp(0.0, 1.0)
-        .max(if row.cpu > 0.05 { 0.03 } else { 0.0 });
-    p.rect_filled(
-        Rect::from_min_size(bar.min, vec2(bar_w * frac, 4.0)),
-        2.0,
-        ACCENT,
-    );
+    if c.cpu_bar > 0.0 {
+        let bar = Rect::from_min_size(pos2(cx + 48.0, y - 2.0), vec2(c.cpu_bar, 4.0));
+        p.rect_filled(bar, 2.0, BORDER);
+        let frac = (row.cpu / 100.0)
+            .clamp(0.0, 1.0)
+            .max(if row.cpu > 0.05 { 0.03 } else { 0.0 });
+        p.rect_filled(
+            Rect::from_min_size(bar.min, vec2(c.cpu_bar * frac, 4.0)),
+            2.0,
+            ACCENT,
+        );
+    }
 
     // hover: actions sit at the end of the name column, where the name made room
     if hovered && has_units {
         let phase = row_phase(row, st);
-        let mut x = rect.left() + c.status - 10.0;
+        let mut x = name_end + 116.0;
         let labels: &[&str] = match phase {
             Some(Phase::Working) => &["Rest", "Trim"],
             _ => &["Wake", "Trim"],
@@ -609,7 +645,10 @@ fn process_row(
         if row.gpu >= 0.5 { TEXT } else { FAINT },
     );
 
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cut && !actions {
+        resp = resp.on_hover_text(format!("{} · {count}", row.display));
+    }
     if resp.clicked() {
         app.expanded = if open { None } else { Some(row.name.clone()) };
     }
@@ -662,7 +701,7 @@ fn process_row(
                 FAINT,
             );
             painter.text(
-                pos2(r.left() + c.cpu + 38.0, cy),
+                pos2(r.left() + c.cpu + CPU_NUM_W, cy),
                 Align2::RIGHT_CENTER,
                 format!("{:.1}%", p.cpu),
                 FontId::new(12.0, FontFamily::Proportional),
@@ -822,10 +861,13 @@ fn side_column(app: &mut App, ui: &mut Ui, st: Option<&Status>) {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 3.0, REST);
-                ui.add(egui::Label::new(RichText::new(&u.label).size(13.0)).truncate());
+                // the numbers take their width first, the name gets what is left
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(fmt_mb(u.ram_mb)).size(12.5).family(medium()));
                     ui.label(RichText::new(fmt_dur(u.quiet_secs)).size(12.0).color(FAINT));
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&u.label).size(13.0)).truncate());
+                    });
                 });
             });
         }
@@ -890,9 +932,11 @@ fn side_column(app: &mut App, ui: &mut Ui, st: Option<&Status>) {
             ("Game sessions", sessions.to_string()),
         ] {
             ui.horizontal(|ui| {
-                ui.label(dim(k));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(v).family(medium()));
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(dim(k)).truncate());
+                    });
                 });
             });
         }
@@ -939,6 +983,23 @@ mod tests {
         assert!(hover_frames(false).windows(2).any(|w| w[0] != w[1]));
         // the fix: the pointer is inside the row, so the buttons stay
         assert!(hover_frames(true).iter().skip(1).all(|&h| h));
+    }
+
+    #[test]
+    fn table_columns_never_collide() {
+        use super::{CPU_NUM_W, Cols, RAM_W, STATUS_W};
+        // 376: the table at the smallest window; 1100: wider than a 1920 window gives it
+        for w in (376..=1100).step_by(4) {
+            let c = Cols::new(w as f32);
+            let cpu_end = if c.cpu_bar > 0.0 {
+                c.cpu + 48.0 + c.cpu_bar
+            } else {
+                c.cpu + CPU_NUM_W
+            };
+            assert!(c.status >= 90.0, "name column at {w}: {}", c.status);
+            assert!(c.status + STATUS_W <= c.cpu, "status into CPU at {w}");
+            assert!(cpu_end <= c.ram - RAM_W, "CPU into memory at {w}");
+        }
     }
 
     #[test]

@@ -3,8 +3,6 @@
 //! What fills a drive, as a tree small enough to keep in memory while the window is open.
 //! Pure: the walk itself lives in `sys::scan`; this folds, ranks and lays out.
 
-use super::treemap::Rect;
-
 /// Folders smaller than this fold into their parent's "small files": they could never be seen
 /// on a drive-sized map, and dropping them keeps a full C: scan to a few MB of memory.
 pub const MIN_DIR: u64 = 1 << 20;
@@ -379,18 +377,6 @@ pub fn blocks(d: &Dir, system: u64) -> Vec<Block> {
     out
 }
 
-/// Used space at the top left, free space wrapping it as an L. The used block keeps the
-/// container's shape, so its area is exactly `used` of the whole.
-pub fn used_area(area: Rect, used: f64) -> Rect {
-    let s = used.clamp(0.0, 1.0).sqrt() as f32;
-    Rect {
-        x: area.x,
-        y: area.y,
-        w: area.w * s,
-        h: area.h * s,
-    }
-}
-
 /// 1234567 as "1,234,567".
 pub fn group_digits(n: u64) -> String {
     let s = n.to_string();
@@ -481,23 +467,6 @@ mod tests {
             b.iter()
                 .any(|x| x.kind == BlockKind::System && x.bytes == 30 * MB)
         );
-    }
-
-    #[test]
-    fn used_block_area_matches_the_used_share() {
-        let area = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 800.0,
-            h: 500.0,
-        };
-        let u = used_area(area, 0.57);
-        assert!((u.w * u.h / (800.0 * 500.0) - 0.57).abs() < 0.001);
-        assert!(
-            (u.w / u.h - 1.6).abs() < 0.001,
-            "keeps the container's shape"
-        );
-        assert_eq!(used_area(area, 1.0), area);
     }
 
     #[test]

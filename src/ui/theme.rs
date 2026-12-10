@@ -208,11 +208,44 @@ pub enum Tone {
     Danger,
 }
 
-/// A painted button with a press state; the hit area is never smaller than 36 px tall.
-pub fn button(ui: &mut Ui, label: &str, tone: Tone, enabled: bool) -> Response {
+/// Width of a page's side column: a third of the room, never under 232 or over `max`. The
+/// main column takes exactly what is left, so the two never run past the window.
+pub fn side_width(room: f32, max: f32) -> f32 {
+    (room * 0.32).clamp(232.0, max)
+}
+
+/// A button's label. Stacked in a column too narrow for it, it wraps onto more lines.
+fn button_label(ui: &Ui, label: &str, color: Color32) -> Arc<egui::Galley> {
+    let width = if ui.layout().is_vertical() {
+        (ui.available_width() - 32.0).max(40.0)
+    } else {
+        f32::INFINITY
+    };
+    let font = FontId::new(14.0, semibold());
+    let mut job = egui::text::LayoutJob::simple(label.to_owned(), font, color, width);
+    job.halign = egui::Align::Center;
+    ui.painter().layout_job(job)
+}
+
+fn button_size(label: &egui::Galley) -> egui::Vec2 {
+    vec2(label.size().x + 32.0, (label.size().y + 18.0).max(36.0))
+}
+
+/// How wide `button` draws this label on one line.
+pub fn button_width(ui: &Ui, label: &str) -> f32 {
     let font = FontId::new(14.0, semibold());
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, TEXT);
-    let size = vec2(galley.size().x + 32.0, 36.0);
+    galley.size().x + 32.0
+}
+
+/// Where a centred label goes in `rect`.
+fn label_pos(rect: Rect, label: &egui::Galley) -> Pos2 {
+    pos2(rect.center().x, rect.center().y - label.size().y / 2.0)
+}
+
+/// A painted button with a press state; the hit area is never smaller than 36 px tall.
+pub fn button(ui: &mut Ui, label: &str, tone: Tone, enabled: bool) -> Response {
+    let size = button_size(&button_label(ui, label, TEXT));
     let (rect, resp) = ui.allocate_exact_size(
         size,
         if enabled {
@@ -256,17 +289,16 @@ pub fn button(ui: &mut Ui, label: &str, tone: Tone, enabled: bool) -> Response {
         };
         let r = if press { rect.shrink(1.0) } else { rect };
         ui.painter().rect(r, 10.0, fill, stroke, StrokeKind::Inside);
-        let galley = ui.painter().layout_no_wrap(
-            label.to_owned(),
-            FontId::new(14.0, semibold()),
+        let galley = button_label(
+            ui,
+            label,
             if enabled {
                 text
             } else {
                 text.gamma_multiply(0.5)
             },
         );
-        let pos = r.center() - galley.size() / 2.0;
-        ui.painter().galley(pos, galley, text);
+        ui.painter().galley(label_pos(r, &galley), galley, text);
     }
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -338,12 +370,15 @@ pub fn chip(ui: &mut Ui, text: &str) -> bool {
         .clicked()
 }
 
-/// A small status pill: coloured dot plus label.
+/// A small status pill: coloured dot plus label, cut when the room is short.
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) {
     let font = FontId::new(12.0, semibold());
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let galley = elide(ui, text, font, ui.available_width() - 28.0, color);
     let size = vec2(galley.size().x + 28.0, 22.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if galley.text() != text {
+        resp.on_hover_text(text);
+    }
     ui.painter().rect(
         rect,
         11.0,
@@ -395,19 +430,28 @@ pub fn sparkline(ui: &Ui, rect: Rect, values: &[f32], max: f32, color: Color32) 
     p.add(egui::Shape::line(pts, Stroke::new(1.5, color)));
 }
 
-/// Pills in a track; returns the picked index when it changes.
-pub fn segmented(ui: &mut Ui, items: &[&str], selected: usize) -> Option<usize> {
-    let font = FontId::new(12.5, medium());
-    let widths: Vec<f32> = items
+fn segment_widths(ui: &Ui, items: &[&str]) -> Vec<f32> {
+    items
         .iter()
         .map(|s| {
             ui.painter()
-                .layout_no_wrap(s.to_string(), font.clone(), TEXT)
+                .layout_no_wrap(s.to_string(), FontId::new(12.5, medium()), TEXT)
                 .size()
                 .x
                 + 22.0
         })
-        .collect();
+        .collect()
+}
+
+/// How wide `segmented` draws these.
+pub fn segmented_width(ui: &Ui, items: &[&str]) -> f32 {
+    segment_widths(ui, items).iter().sum::<f32>() + 6.0
+}
+
+/// Pills in a track; returns the picked index when it changes.
+pub fn segmented(ui: &mut Ui, items: &[&str], selected: usize) -> Option<usize> {
+    let font = FontId::new(12.5, medium());
+    let widths = segment_widths(ui, items);
     let total: f32 = widths.iter().sum::<f32>() + 6.0;
     let (rect, track) = ui.allocate_exact_size(vec2(total, 30.0), Sense::hover());
     ui.painter()
@@ -646,10 +690,8 @@ pub const HOLD_SECS: f64 = 1.5;
 /// A danger button that fires once after HOLD_SECS of pressing, filling as it goes, so a
 /// permanent delete never happens on a stray click. `held` keeps when the press began.
 pub fn hold_button(ui: &mut Ui, label: &str, held: &mut Option<f64>, enabled: bool) -> bool {
-    let font = FontId::new(14.0, semibold());
-    let g = ui.painter().layout_no_wrap(label.to_owned(), font, DANGER);
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(g.size().x + 32.0, 36.0), Sense::click_and_drag());
+    let g = button_label(ui, label, DANGER);
+    let (rect, resp) = ui.allocate_exact_size(button_size(&g), Sense::click_and_drag());
     let now = ui.input(|i| i.time);
     if enabled && resp.is_pointer_button_down_on() {
         held.get_or_insert(now);
@@ -682,7 +724,7 @@ pub fn hold_button(ui: &mut Ui, label: &str, held: &mut Option<f64>, enabled: bo
         ui.ctx().request_repaint();
     }
     let c = if enabled { DANGER } else { FAINT };
-    p.galley(rect.center() - g.size() / 2.0, g, c);
+    p.galley(label_pos(rect, &g), g, c);
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Press and hold for 1.5 s. This cannot be undone.");
