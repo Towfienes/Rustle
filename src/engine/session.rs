@@ -2060,7 +2060,7 @@ mod settle_tests {
         })
     }
 
-    /// Replays polls (deltas in K cycles, `-` = settling) through the gate; true = a peek per poll.
+    /// Feeds each delta (cycles per poll, none settling) to the gate and returns what it decided.
     fn looks(gate: &mut PeekGate, deltas: &[u64]) -> Vec<Look> {
         deltas.iter().map(|d| gate.poll(*d, false)).collect()
     }
