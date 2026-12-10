@@ -46,8 +46,9 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
 - Elevation once: a scheduled task "Rustle" (highest privileges) must point at the running exe
   (`task_matches_exe`); otherwise one UAC prompt re-registers it.
 - Every system change is recorded first (`session.json`, `debloat-backup.json`) so restore survives crashes.
-- Deleting (Clean) follows `engine::clean` tiers: Safe (rebuildable, one click, permanent), Review
-  (user's own files, never pre-ticked, Recycle Bin or a 1.5 s hold to delete forever), and a hard
+- Deleting (Clean) follows `engine::clean` tiers: Safe (rebuildable, one click, permanent; the
+  Recycle Bin sits there but is never pre-ticked, `Target::pre_ticked`), Review (user's own files,
+  never pre-ticked, Recycle Bin or a 1.5 s hold to delete forever), and a hard
   blocklist (Windows, Program Files, ProgramData, drive roots, other accounts' files, installed apps' AppData, cloud-only
   files, dirty git repos). Every deletion goes to deletions.log. "Recycle Bin" never deletes for
   good: what the drive's bin will not keep (bigger than BitBucket `MaxCapacity`, or `NukeOnDelete`)

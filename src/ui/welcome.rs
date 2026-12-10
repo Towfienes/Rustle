@@ -9,7 +9,6 @@ use super::theme::*;
 use super::{App, Msg, Page, page_title};
 use crate::config::Config;
 use crate::debloat::{self, Item, Preset};
-use crate::engine::clean::Tier;
 use crate::engine::command::{self, Command};
 use crate::engine::disk::fmt_bytes;
 use crate::sys::clean::{self, How, Target};
@@ -52,11 +51,11 @@ fn picks(items: &[Item]) -> Vec<Item> {
         .collect()
 }
 
-/// Safe junk only, and nothing the blocklist holds back.
+/// Safe junk only (never the Recycle Bin), and nothing the blocklist holds back.
 fn safe_junk(targets: Vec<Target>) -> Vec<Target> {
     targets
         .into_iter()
-        .filter(|t| t.tier == Tier::Safe && t.blocked.is_none() && t.bytes > 0)
+        .filter(|t| t.pre_ticked() && t.blocked.is_none() && t.bytes > 0)
         .collect()
 }
 
@@ -292,6 +291,35 @@ fn row(ui: &mut Ui, head: &str, body: &str, on: &mut bool, enabled: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::clean::Tier;
+    use crate::sys::clean::What;
+
+    #[test]
+    fn clean_junk_never_takes_the_recycle_bin() {
+        let target = |id: &str, what| Target {
+            id: id.into(),
+            tier: Tier::Safe,
+            group: "",
+            title: id.into(),
+            detail: String::new(),
+            bytes: 1,
+            files: 1,
+            blocked: None,
+            what,
+        };
+        let junk = safe_junk(vec![
+            target("recycle", What::RecycleBin),
+            target(
+                "temp",
+                What::Contents {
+                    root: "x".into(),
+                    days: 1,
+                },
+            ),
+        ]);
+        let ids: Vec<&str> = junk.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["temp"]);
+    }
 
     #[test]
     fn fitted_line_names_the_level_and_floor() {

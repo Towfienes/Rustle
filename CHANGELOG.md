@@ -22,6 +22,10 @@ welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/c
   maximized, long paths and names are cut with "…" (hover for the rest), table columns no longer
   collide, the scroll bar has its own room, and the disk map fills its panel (free space is named
   at the top of the page).
+- **Rustle never empties your Recycle Bin unless you tick it.** It is not part of "Clean junk" on
+  first run, and Clean lists it unticked.
+- Sleeping agents stay on the Memory page. They hold only a few MB, so they dropped off it and the
+  Asleep shelf said "Nothing resting yet".
 - **Claude Code can tell Rustle when it waits** (Settings, off by default): with its hooks on, an
   agent rests only while it waits for you with no background task or scheduled /loop pending,
   instead of Rustle guessing from CPU (#14, by bminhnemhoi).

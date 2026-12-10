@@ -264,10 +264,9 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
             .partition(|u| u.phase != Some(Phase::Working));
         let r: f64 = resting.iter().map(|u| u.ram_mb).sum();
         let w: f64 = working.iter().map(|u| u.ram_mb).sum();
-        if resting.is_empty() || working.is_empty() || r + w <= 0.0 {
+        if resting.is_empty() {
             continue;
         }
-        let share = r / (r + w);
         let rest_state = if resting.iter().all(|u| u.asleep) {
             State::Asleep
         } else if resting.iter().any(|u| u.phase == Some(Phase::Resting)) {
@@ -275,18 +274,23 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
         } else {
             State::Trimmed
         };
+        let word = if rest_state == State::Asleep {
+            "asleep"
+        } else {
+            "resting"
+        };
+        let title = format!("{} · {} {word}", t.title, resting.len());
+        if working.is_empty() {
+            // the whole group rests: one tile, and it says how many
+            if resting.len() > 1 {
+                t.title = title;
+            }
+            continue;
+        }
+        let share = r / (r + w).max(f64::MIN_POSITIVE);
         split.push(Tile {
             key: format!("{}-resting", t.key),
-            title: format!(
-                "{} · {} {}",
-                t.title,
-                resting.len(),
-                if rest_state == State::Asleep {
-                    "asleep"
-                } else {
-                    "resting"
-                }
-            ),
+            title,
             state: rest_state,
             ram_mb: t.ram_mb * share,
             units: resting.iter().map(|u| u.label.clone()).collect(),
@@ -323,7 +327,8 @@ fn build_tiles(live: &Snapshot, st: Option<&Status>, cfg: &crate::config::Config
             members,
         });
     }
-    tiles.retain(|t| t.ram_mb >= 20.0);
+    // a sleeping agent holds a few MB: whatever rests is shown, however small
+    tiles.retain(|t| asleep(t.state) || t.ram_mb >= 20.0);
     fold_small(&mut tiles);
     for t in &mut tiles {
         // Windows and the never-touch list (Defender) are never ended from here
@@ -1186,4 +1191,63 @@ fn wide_button(ui: &mut Ui, label: &str, tone: Tone) -> bool {
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::status::UnitStatus;
+
+    /// The AI agents group holding `ram_mb`, with one sleeping 3 MB unit per `asleep` and
+    /// one working unit for the rest.
+    fn shelves(ram_mb: f64, asleep: usize, working: usize) -> Vec<Tile> {
+        let cfg = crate::config::Config::default();
+        let g = cfg.workers[0].clone();
+        let live = Snapshot {
+            apps: vec![AppRow {
+                name: g.processes[0].clone(),
+                display: "Claude Code".into(),
+                kind: Kind::Agent,
+                cpu: 0.0,
+                ram_mb,
+                gpu: 0.0,
+                procs: vec![],
+            }],
+            ..Default::default()
+        };
+        let units = (0..asleep + working)
+            .map(|n| UnitStatus {
+                label: format!("claude #{n}"),
+                group: g.name.clone(),
+                phase: Some(if n < asleep {
+                    Phase::Resting
+                } else {
+                    Phase::Working
+                }),
+                ram_mb: if n < asleep { 3.0 } else { 400.0 },
+                asleep: n < asleep,
+                ..Default::default()
+            })
+            .collect();
+        let st = Status {
+            units,
+            ..Default::default()
+        };
+        build_tiles(&live, Some(&st), &cfg)
+    }
+
+    #[test]
+    fn sleeping_agents_stay_on_the_shelf_however_small() {
+        // all asleep, 12 MB between them
+        let t = shelves(12.0, 4, 0);
+        assert_eq!(t.len(), 1);
+        assert!(asleep(t[0].state));
+        assert_eq!(t[0].title, "AI agents · 4 asleep");
+        // one asleep beside a working one: a few MB of a big group
+        let t = shelves(403.0, 1, 1);
+        let rested: Vec<&Tile> = t.iter().filter(|t| asleep(t.state)).collect();
+        assert_eq!(rested.len(), 1);
+        assert_eq!(rested[0].units, ["claude #0"]);
+        assert!(rested[0].ram_mb < 20.0);
+    }
 }

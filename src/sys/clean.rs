@@ -38,6 +38,14 @@ pub struct Target {
     pub what: What,
 }
 
+impl Target {
+    /// Ticked before the user touches it: Safe junk, never the Recycle Bin, which holds the
+    /// user's own deleted files.
+    pub fn pre_ticked(&self) -> bool {
+        self.tier == Tier::Safe && !matches!(self.what, What::RecycleBin)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum How {
     RecycleBin,
@@ -477,7 +485,7 @@ pub fn find() -> Vec<Target> {
             tier: Tier::Safe,
             group: "Windows and apps",
             title: "Recycle Bin".into(),
-            detail: "Files you already deleted. Emptying it frees their space for good.".into(),
+            detail: "Your deleted files. Emptying is for good.".into(),
             bytes: rb,
             files: rn,
             blocked: None,
