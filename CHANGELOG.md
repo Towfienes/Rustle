@@ -3,7 +3,7 @@
 Rustle is in **beta**: it has been used daily on one Windows 11 PC. Reports from other PCs are
 welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/choose).
 
-## 0.8.0 (2026-12-08)
+## 0.8.0 (2026-12-10)
 
 - **Updates in one click.** Once a day Rustle asks GitHub whether a newer version is out (Settings
   can turn this off; nothing about your PC is sent). A new version shows up once as a notice, as a
