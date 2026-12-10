@@ -8,6 +8,7 @@
 //!   Rustle.exe --restore  end gaming mode from a script or shortcut
 //!   Rustle.exe --uninstall  the farewell window (Windows' "Installed apps" runs this)
 //!   Rustle.exe --agent-event  run by a Claude Code hook: tells the watcher what the agent does
+//!   Rustle.exe --peek-console <pid>  run by the watcher: is a key waiting in that terminal?
 //!   Rustle.exe --update     download, check and install the newer version GitHub offers
 //!
 //! Run from anywhere else (a download), it first installs itself to
@@ -122,6 +123,12 @@ fn main() {
     if args.iter().any(|a| a == engine::hooks::HOOK_ARG) {
         sys::claude::run_agent_event();
         return;
+    }
+    // Started by the watcher to look at a sleeping agent's terminal: attach, peek, report in
+    // the exit code. Nothing else may run first (it must stay quick and quiet).
+    if let Some(i) = args.iter().position(|a| a == sys::console::PEEK_ARG) {
+        let pid = args.get(i + 1).and_then(|p| p.parse().ok());
+        std::process::exit(pid.map_or(sys::console::COULD_NOT_LOOK, sys::console::peek));
     }
     // started by the watcher or the window, so already elevated; never through the task
     if args.iter().any(|a| a == engine::install::UPDATE_ARG) {

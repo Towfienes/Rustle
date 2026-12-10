@@ -28,6 +28,8 @@ welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/c
 - "Never rest this app" takes back apps that already rest, the session record forgets processes
   that have exited, and game mode never leaves the PC on Rustle's own power plan (#16, by
   yuutosolonely).
+- Sleeping agents now wake when their terminal gets input, including prompts sent by tools like
+  Orca, which cost too little console work to be noticed before.
 
 ## 0.7.2 (2026-12-07)
 

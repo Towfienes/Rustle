@@ -74,7 +74,13 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   (recorded in session.json first). While any agent sleeps the watcher polls that console's CPU
   cycles every 0.5 s and thaws the agent on typing: one burst over 1 M cycles, or work in two
   polls within 3 s. Measured on Orca: idle terminals blip once (0.3-0.7 M) about every 50 s;
-  the first 2 s after a freeze are ignored (the last frame drains). Only the root freezes (dev
+  the first 2 s after a freeze are ignored (the last frame drains). Input to a frozen raw-mode
+  agent costs the host only 0.08-0.26 M cycles (an idle blip is 0.28 M), so when a poll shows any console
+  work the watcher runs `Rustle.exe --peek-console <root pid>` (`sys/console.rs`: attach, `PeekConsoleInputW`,
+  exit 1 = a key-down waits; a helper because an attached process dies with its terminal) and wakes on a
+  key; the host's cycles are re-read afterwards (the attach costs 0.4-1 M), and the next 4 polls only re-baseline
+  (`PeekGate`: the attach leaves one 130-175 K burst in the 3rd poll after, which looked like input and made every peek
+  cause the next: 59 runs in 2 min before). The cycle test stays as fallback. Only the root freezes (dev
   servers and builds under it keep running); while asleep its children's CPU never wakes it.
 - Game mode boost, learned by measuring Razer Cortex before/after on this PC: Clean RAM trims
   every process but games, `keep_in_ram` and Rustle (`Session::optimize_ram`, also the
