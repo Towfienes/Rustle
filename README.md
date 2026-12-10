@@ -79,8 +79,8 @@ or it starts working again, everything returns to normal in about a second.
   something could not be done, Rustle says why. History is kept for 90 days.
 - **Idle language servers go home.** Resting agent sessions can close their tsserver and other language
   servers, which often hold 300 MB or more each. They restart by themselves the next time they are needed.
-- **A map of your disk.** Disk shows a drive as solid blocks sized by space, with free space wrapped
-  around them as an L. Click a block to go inside, use back and forward (or your mouse's side
+- **A map of your disk.** Disk shows a drive as solid blocks sized by space, with the free space
+  named above the map. Click a block to go inside, use back and forward (or your mouse's side
   buttons), and right-click a folder to send it to the Recycle Bin or delete it for good. The last
   scan opens at once and refreshes itself in the background once it is a day old.
 - **Clean, carefully.** Temporary files, caches and leftovers Windows rebuilds go in one click. Your own

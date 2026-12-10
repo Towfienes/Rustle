@@ -433,9 +433,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 
     // header: title, when it was read, rescan, drives
-    let used = st.space.1.saturating_sub(st.space.0);
-    let chip =
-        (st.space.1 > 0).then(|| format!("{} of {} used", fmt_bytes(used), fmt_bytes(st.space.1)));
+    // the free figure lives here: the map below fills its panel
+    let chip = (st.space.1 > 0).then(|| {
+        format!(
+            "{} free of {}",
+            fmt_bytes(st.space.0),
+            fmt_bytes(st.space.1)
+        )
+    });
     ui.horizontal(|ui| {
         page_title(ui, "Disk", chip.as_deref().map(|c| (c, REST)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -733,20 +738,14 @@ fn map(ui: &mut Ui, app: &mut App, root: &Arc<Dir>) -> Option<(Block, usize)> {
     let system = if at_top { st.system_bytes() } else { 0 };
     let blocks = disk::blocks(dir, system);
 
-    // at the drive level, free space wraps the used blocks as an L
-    let (total, used) = (st.space.1, st.space.1.saturating_sub(st.space.0));
-    let mut used_rect = area;
-    if at_top && total > 0 {
-        used_rect = to_egui(disk::used_area(to_tm(area), used as f64 / total as f64));
-        free_label(ui, area, used_rect, st.space.0, total, &st.drive);
-    }
+    let mut blocks_rect = area;
     // stepping inside: the new level grows out of the clicked block
     if let Some((from, t0)) = st.zoom {
         let t = ((now - t0) / ZOOM_SECS).clamp(0.0, 1.0) as f32;
         let e = 1.0 - (1.0 - t).powi(3);
-        used_rect = Rect::from_min_max(
-            from.min.lerp(used_rect.min, e),
-            from.max.lerp(used_rect.max, e),
+        blocks_rect = Rect::from_min_max(
+            from.min.lerp(blocks_rect.min, e),
+            from.max.lerp(blocks_rect.max, e),
         );
         if t >= 1.0 {
             st.zoom = None;
@@ -768,7 +767,7 @@ fn map(ui: &mut Ui, app: &mut App, root: &Arc<Dir>) -> Option<(Block, usize)> {
         None => 1.0,
     };
 
-    let rects = layout(&blocks, used_rect);
+    let rects = layout(&blocks, blocks_rect);
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let over = pointer
         .filter(|_| st.confirm.is_none())
@@ -1022,42 +1021,6 @@ fn block_label(ui: &Ui, r: Rect, b: &Block) -> bool {
     let y = r.center().y - g.size().y / 2.0;
     p.galley(pos2(r.left() + 8.0, y), g, TEXT);
     whole
-}
-
-/// "FREE 412.0 GB" in the corner of the L, where the free space is.
-fn free_label(ui: &Ui, area: Rect, used: Rect, free: u64, total: u64, drive: &str) {
-    let p = ui.painter();
-    let room_x = area.right() - used.right();
-    let room_y = area.bottom() - used.bottom();
-    if room_x < 90.0 && room_y < 60.0 {
-        return;
-    }
-    let corner = area.right_bottom() - vec2(6.0, 4.0);
-    let big = (room_y.min(room_x * 0.35) * 0.6).clamp(18.0, 54.0);
-    p.text(
-        corner - vec2(0.0, 22.0),
-        Align2::RIGHT_BOTTOM,
-        fmt_bytes(free),
-        FontId::new(big, semibold()),
-        TEXT,
-    );
-    p.text(
-        corner,
-        Align2::RIGHT_BOTTOM,
-        format!(
-            "free · {:.0}% of {drive}",
-            free as f64 * 100.0 / total.max(1) as f64
-        ),
-        FontId::new(12.5, FontFamily::Proportional),
-        DIM,
-    );
-    p.text(
-        corner - vec2(0.0, 22.0 + big + 2.0),
-        Align2::RIGHT_BOTTOM,
-        "FREE",
-        FontId::new(10.5, medium()),
-        FAINT,
-    );
 }
 
 /// What is under the pointer, or else the folder you are in, with the way to delete it.

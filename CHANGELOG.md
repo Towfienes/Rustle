@@ -20,7 +20,8 @@ welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/c
 - Installing over a version whose window is still open no longer stops halfway.
 - **The window fits every size.** Side panels no longer run off the edge when it is narrow or
   maximized, long paths and names are cut with "…" (hover for the rest), table columns no longer
-  collide, and the scroll bar has its own room.
+  collide, the scroll bar has its own room, and the disk map fills its panel (free space is named
+  at the top of the page).
 - **Claude Code can tell Rustle when it waits** (Settings, off by default): with its hooks on, an
   agent rests only while it waits for you with no background task or scheduled /loop pending,
   instead of Rustle guessing from CPU (#14, by bminhnemhoi).
