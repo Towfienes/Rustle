@@ -80,7 +80,7 @@ pub fn hint_row(ui: &mut Ui, hint: &GameHint) -> Option<bool> {
     );
     ui.label(RichText::new(hint.reason.reason()).size(12.0).color(FAINT));
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if button(ui, "Add to Games", Tone::Primary, true).clicked() {
             answer = Some(true);
         }

@@ -70,8 +70,8 @@ fn preset_of(i: usize) -> Option<Preset> {
         .copied()
 }
 
-fn preset_card(ui: &mut Ui, name: &str, guide: &str, selected: bool, w: f32) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 84.0), Sense::click());
+fn preset_card(ui: &mut Ui, name: &str, guide: &str, selected: bool, size: egui::Vec2) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
     let hovered = resp.hovered();
     let fill = if selected {
@@ -164,20 +164,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let total = n_off + n_on + n_remove;
 
     // header: title, then what Apply would do and the two buttons
-    ui.horizontal(|ui| {
-        let done = items.iter().filter(|i| i.optimized).count();
-        let chip = format!("{done} of {} done", items.len());
-        super::page_title(
-            ui,
-            "Debloat",
-            (!items.is_empty()).then_some((chip.as_str(), REST)),
-        );
+    let label = if total == 0 {
+        "Apply".to_string()
+    } else {
+        format!("Apply {total} change{}", if total == 1 { "" } else { "s" })
+    };
+    let undo_n = app.backup.changes.len();
+    let undo_all = format!("Undo all ({undo_n})");
+    let mut actions = |ui: &mut Ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let label = if total == 0 {
-                "Apply".to_string()
-            } else {
-                format!("Apply {total} change{}", if total == 1 { "" } else { "s" })
-            };
             if button(ui, &label, Tone::Primary, total > 0 && !busy).clicked() {
                 let off: Vec<Item> = off.iter().map(|i| (*i).clone()).collect();
                 let on: Vec<Item> = on.iter().map(|i| (*i).clone()).collect();
@@ -213,15 +208,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 });
             }
             ui.add_space(8.0);
-            let undo_n = app.backup.changes.len();
-            if button(
-                ui,
-                &format!("Undo all ({undo_n})"),
-                Tone::Quiet,
-                !busy && undo_n > 0,
-            )
-            .on_hover_text("Put back every switch Rustle has changed, startup apps included")
-            .clicked()
+            if button(ui, &undo_all, Tone::Quiet, !busy && undo_n > 0)
+                .on_hover_text("Put back every switch Rustle has changed, startup apps included")
+                .clicked()
             {
                 app.debloat_busy = true;
                 app.spawn(&ctx, || {
@@ -238,7 +227,29 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.spinner();
             }
         });
+    };
+    let mut beside = false;
+    ui.horizontal(|ui| {
+        let done = items.iter().filter(|i| i.optimized).count();
+        let chip = format!("{done} of {} done", items.len());
+        super::page_title(
+            ui,
+            "Debloat",
+            (!items.is_empty()).then_some((chip.as_str(), REST)),
+        );
+        // four buttons, 18 px apart, and the spinner
+        let buttons: f32 = [&label, "Discard", "Undo last Apply", &undo_all]
+            .iter()
+            .map(|l| button_width(ui, l))
+            .sum();
+        beside = ui.available_width() >= buttons + 54.0 + if busy { 28.0 } else { 0.0 };
+        if beside {
+            actions(ui);
+        }
     });
+    if !beside {
+        ui.horizontal(|ui| actions(ui));
+    }
     ui.label(dim(if total == 0 {
         "Pick a preset or flip switches. Nothing changes until you press Apply.".to_string()
     } else {
@@ -362,11 +373,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     // presets
     let gap = 10.0;
     let w = ((ui.available_width() - gap * 3.0) / 4.0).max(120.0);
+    // as tall as the longest guide needs at this width
+    let guide_h = PRESETS
+        .iter()
+        .map(|(_, guide)| {
+            let font = egui::FontId::proportional(12.0);
+            let g = ui.painter().layout(guide.to_string(), font, DIM, w - 28.0);
+            g.size().y
+        })
+        .fold(0.0, f32::max);
+    let size = vec2(w, (guide_h + 46.0).max(84.0));
     let mut picked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         for (i, (name, guide)) in PRESETS.iter().enumerate() {
-            if preset_card(ui, name, guide, app.debloat.preset == Some(i), w) {
+            if preset_card(ui, name, guide, app.debloat.preset == Some(i), size) {
                 picked = Some(i);
             }
         }
@@ -619,6 +640,7 @@ fn app_tile(ui: &mut Ui, a: &BloatApp, ticked: bool, w: f32, busy: bool) -> bool
         TEXT,
     );
     let h = name.size().y;
+    let cut = name.text() != a.display;
     p.galley(rect.left_center() + vec2(38.0, -h / 2.0), name, TEXT);
     if !size.is_empty() {
         p.text(
@@ -629,6 +651,11 @@ fn app_tile(ui: &mut Ui, a: &BloatApp, ticked: bool, w: f32, busy: bool) -> bool
             FAINT,
         );
     }
+    let resp = if cut {
+        resp.on_hover_text(a.display)
+    } else {
+        resp
+    };
     resp.on_hover_text(if a.junk {
         "Rarely used. Comes back from the Microsoft Store."
     } else {
@@ -726,12 +753,15 @@ fn before_after(ui: &mut Ui, last: &debloat::ApplyRecord) {
         ];
         ui.columns(rows.len(), |cols| {
             for (c, (label, was, is)) in cols.iter_mut().zip(rows) {
-                c.label(RichText::new(label).size(12.0).color(FAINT));
-                c.label(
-                    RichText::new(format!("{was} → {is}"))
-                        .size(15.0)
-                        .family(semibold()),
-                );
+                // columns justify their text, which spreads a wrapped label's letters apart
+                c.vertical(|c| {
+                    c.label(RichText::new(label).size(12.0).color(FAINT));
+                    c.label(
+                        RichText::new(format!("{was} → {is}"))
+                            .size(15.0)
+                            .family(semibold()),
+                    );
+                });
             }
         });
         ui.add_space(4.0);

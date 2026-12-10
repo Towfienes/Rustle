@@ -262,7 +262,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let dragging = st.dragging.clone();
     // lane: starts with Windows
     card(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             title(ui, "Starts with Windows");
             ui.label(dim("Width is the memory it holds now. Drag one down, or click it, to stop it starting.").size(12.5));
         });
@@ -294,7 +294,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .inner_margin(egui::Margin::same(20))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 draw_icon(ui.painter(), ui.cursor().min + vec2(9.0, 10.0), 16.0, Icon::Moon, REST);
                 ui.add_space(24.0);
                 ui.label(RichText::new("Sleep shelf").size(15.0).family(semibold()).color(REST));
@@ -366,12 +366,24 @@ fn stat(ui: &mut Ui, label: &str, value: &str, unit: &str, after: Option<String>
     card(ui, |ui| {
         eyebrow(ui, label);
         ui.add_space(4.0);
+        let after = after.map(|a| RichText::new(a).size(13.0).color(REST));
+        // beside the number when it fits, else under it
+        let mut below = None;
         ui.horizontal(|ui| {
             big_number(ui, value, unit, 30.0);
             if let Some(a) = after {
-                ui.label(RichText::new(a).size(13.0).color(REST));
+                let font = FontId::new(13.0, FontFamily::Proportional);
+                let w = ui.painter().layout_no_wrap(a.text().to_owned(), font, REST);
+                if w.size().x <= ui.available_width() {
+                    ui.label(a);
+                } else {
+                    below = Some(a);
+                }
             }
         });
+        if let Some(a) = below {
+            ui.label(a);
+        }
     });
 }
 

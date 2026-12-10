@@ -488,9 +488,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         st.path.clear();
     }
 
-    let side_w = 300.0;
+    let side_w = side_width(ui.available_width(), 300.0);
     let avail = ui.available_size();
-    let map_w = (avail.x - side_w - 16.0).max(360.0);
+    // allocate_ui leaves item_spacing after the map, and add_space puts the gap on top
+    let map_w = avail.x - side_w - 16.0 - ui.spacing().item_spacing.x;
     // a few px short of the page, so it never grows a scrollbar
     let height = (avail.y - 12.0).max(420.0);
     let mut hovered: Option<(Block, usize)> = None;
@@ -575,6 +576,105 @@ fn nav_button(ui: &mut Ui, back: bool, enabled: bool, tip: &str) -> bool {
     }
 }
 
+/// The first breadcrumb that is shown: 0 when all fit, else the earliest one that fits after
+/// "…". The folder you are in always shows.
+fn first_crumb(widths: &[f32], sep: f32, dots: f32, room: f32) -> usize {
+    let last = widths.len().saturating_sub(1);
+    (0..last)
+        .find(|&k| {
+            let shown = widths[k..].iter().sum::<f32>() + sep * (last - k) as f32;
+            shown + if k > 0 { dots + sep } else { 0.0 } <= room
+        })
+        .unwrap_or(last)
+}
+
+/// "This PC › C: › Users › …". Too long for its room, it is cut from the left: "…" stands for
+/// the upper folders (hover shows the whole path, a click goes to the nearest hidden one).
+fn breadcrumb(ui: &mut Ui, st: &mut DiskState, root: &Dir, now: f64) {
+    ui.spacing_mut().item_spacing.x = 6.0;
+    // (name, how deep in the path); "This PC" goes nowhere
+    let mut crumbs: Vec<(String, Option<usize>)> =
+        vec![("This PC".into(), None), (st.drive.clone(), Some(0))];
+    let mut d: &Dir = root;
+    for (n, &i) in st.path.iter().enumerate() {
+        if let Some(c) = d.dirs.get(i) {
+            crumbs.push((c.name.to_string(), Some(n + 1)));
+            d = c;
+        }
+    }
+    let last = crumbs.len() - 1;
+    let width = |text: &str, family: FontFamily| {
+        let font = FontId::new(13.0, family);
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, TEXT)
+            .size()
+            .x
+    };
+    let widths: Vec<f32> = crumbs
+        .iter()
+        .enumerate()
+        .map(|(k, (name, _))| {
+            let family = if k == last {
+                semibold()
+            } else {
+                FontFamily::Proportional
+            };
+            width(name, family)
+        })
+        .collect();
+    let arrow = width("›", FontFamily::Proportional) + 12.0;
+    let dots = width("…", FontFamily::Proportional);
+    let first = first_crumb(&widths, arrow, dots, ui.available_width());
+
+    let sep = |ui: &mut Ui| ui.label(RichText::new("›").size(13.0).color(FAINT));
+    let mut to = None;
+    if first > 0 {
+        let text = RichText::new("…").size(13.0).color(DIM);
+        let r = ui
+            .add(egui::Label::new(text).sense(Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(st.full_path(None));
+        if r.clicked() {
+            to = crumbs[first - 1].1;
+        }
+        sep(ui);
+    }
+    for (k, (name, depth)) in crumbs.into_iter().enumerate().skip(first) {
+        if k > first {
+            sep(ui);
+        }
+        let here = k == last;
+        let text = RichText::new(name)
+            .size(13.0)
+            .family(if here {
+                semibold()
+            } else {
+                FontFamily::Proportional
+            })
+            .color(match (here, depth) {
+                (true, _) => TEXT,
+                (false, None) => FAINT,
+                (false, Some(_)) => DIM,
+            });
+        if here {
+            ui.add(egui::Label::new(text).truncate());
+        } else if let Some(depth) = depth {
+            let r = ui.add(egui::Label::new(text).sense(Sense::click()));
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                to = Some(depth);
+            }
+        } else {
+            ui.label(text);
+        }
+    }
+    if let Some(depth) = to {
+        let path = st.path[..depth].to_vec();
+        st.go(path);
+        st.zoom = None;
+        st.fade_from = Some(now);
+    }
+}
+
 /// Back/forward, breadcrumb, mode switch and the map. Returns the block under the pointer.
 fn map(ui: &mut Ui, app: &mut App, root: &Arc<Dir>) -> Option<(Block, usize)> {
     let now = ui.input(|i| i.time);
@@ -608,40 +708,15 @@ fn map(ui: &mut Ui, app: &mut App, root: &Arc<Dir>) -> Option<(Block, usize)> {
             st.go_forward(now);
         }
         ui.add_space(6.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let mut crumbs: Vec<(String, usize)> = vec![(st.drive.clone(), 0)];
-        let mut d: &Dir = root;
-        for (n, &i) in st.path.iter().enumerate() {
-            if let Some(c) = d.dirs.get(i) {
-                crumbs.push((c.name.to_string(), n + 1));
-                d = c;
-            }
-        }
-        ui.label(RichText::new("This PC").size(13.0).color(FAINT));
-        let last = crumbs.len() - 1;
-        for (k, (name, depth)) in crumbs.into_iter().enumerate() {
-            ui.label(RichText::new("›").size(13.0).color(FAINT));
-            let here = k == last;
-            let text = RichText::new(name)
-                .size(13.0)
-                .family(if here {
-                    semibold()
-                } else {
-                    FontFamily::Proportional
-                })
-                .color(if here { TEXT } else { DIM });
-            let r = ui.add(egui::Label::new(text).sense(Sense::click()));
-            if !here && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                let to = st.path[..depth].to_vec();
-                st.go(to);
-                st.zoom = None;
-                st.fade_from = Some(now);
-            }
-        }
+        // the switch takes its room first; the breadcrumb gets what is left
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(i) = segmented(ui, &["Blocks", "All levels"], st.all_levels as usize) {
                 st.all_levels = i == 1;
             }
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                breadcrumb(ui, st, root, now);
+            });
         });
     });
     ui.add_space(12.0);
@@ -1034,7 +1109,11 @@ fn side_panel(ui: &mut Ui, app: &mut App, root: &Arc<Dir>, hovered: Option<&(Blo
             ui.available_width(),
             TEXT,
         );
-        ui.label(g);
+        let cut = g.text() != name;
+        let r = ui.label(g);
+        if cut {
+            r.on_hover_text(&name);
+        }
         ui.add_space(6.0);
         let (v, u) = fmt_bytes(bytes)
             .split_once(' ')
@@ -1074,7 +1153,7 @@ fn side_panel(ui: &mut Ui, app: &mut App, root: &Arc<Dir>, hovered: Option<&(Blo
                 ui.add_space(6.0);
                 let top = kids.first().map_or(1, |k| k.bytes).max(1);
                 for (j, k) in kids.iter().take(6).enumerate() {
-                    let (row, _) =
+                    let (row, resp) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
                     let p = ui.painter();
                     let c = base_color(k, j);
@@ -1085,6 +1164,9 @@ fn side_panel(ui: &mut Ui, app: &mut App, root: &Arc<Dir>, hovered: Option<&(Blo
                         row.width() - 80.0,
                         TEXT,
                     );
+                    if name.text() != k.label {
+                        resp.on_hover_text(&k.label);
+                    }
                     p.galley(pos2(row.left(), row.top() + 2.0), name, TEXT);
                     p.text(
                         pos2(row.right(), row.top() + 2.0),
@@ -1250,7 +1332,7 @@ fn selection_card(ui: &mut Ui, app: &mut App) {
         } else {
             Tone::Primary
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if button(ui, &label, tone, true).clicked() {
                 let items: Vec<(String, u64)> = app
                     .disk
@@ -1357,5 +1439,23 @@ fn confirm_modal(ctx: &egui::Context, app: &mut App) {
         }
         let items = app.disk.confirm.take().map(|c| c.items).unwrap_or_default();
         app.disk.delete(ctx, items, how);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_crumb;
+
+    #[test]
+    fn breadcrumb_is_cut_from_the_left() {
+        let widths = [50.0, 20.0, 40.0, 60.0, 45.0];
+        // arrows 18, "…" 10
+        assert_eq!(first_crumb(&widths, 18.0, 10.0, 400.0), 0, "all fit");
+        assert_eq!(
+            first_crumb(&widths, 18.0, 10.0, 220.0),
+            2,
+            "… › Users › x › y"
+        );
+        assert_eq!(first_crumb(&widths, 18.0, 10.0, 30.0), 4, "only here");
     }
 }

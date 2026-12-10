@@ -233,8 +233,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         return;
     }
 
-    let side_w = 320.0;
-    let main_w = (ui.available_width() - side_w - 16.0).max(420.0);
+    let side_w = side_width(ui.available_width(), 320.0);
+    // allocate_ui leaves item_spacing after the main column, and add_space puts the gap on top
+    let main_w = ui.available_width() - side_w - 16.0 - ui.spacing().item_spacing.x;
     ui.horizontal_top(|ui| {
         ui.allocate_ui(vec2(main_w, 0.0), |ui| {
             ui.vertical(|ui| {
@@ -297,6 +298,7 @@ fn row(ui: &mut Ui, t: &Target, on: bool, selected: bool) -> (bool, bool) {
     let text_w = (rect.width() - 42.0 - 110.0).max(60.0);
     let color = if blocked { FAINT } else { TEXT };
     let g = elide(ui, &t.title, FontId::new(13.5, semibold()), text_w, color);
+    let mut cut = g.text() != t.title;
     ui.painter().galley(pos2(x, rect.top() + 9.0), g, color);
     let sub = t.blocked.clone().unwrap_or_else(|| t.detail.clone());
     let g = elide(
@@ -306,6 +308,7 @@ fn row(ui: &mut Ui, t: &Target, on: bool, selected: bool) -> (bool, bool) {
         text_w,
         if blocked { WARN } else { FAINT },
     );
+    cut |= g.text() != sub;
     ui.painter().galley(pos2(x, rect.top() + 29.0), g, FAINT);
     ui.painter().text(
         pos2(rect.right() - 12.0, rect.center().y),
@@ -314,6 +317,11 @@ fn row(ui: &mut Ui, t: &Target, on: bool, selected: bool) -> (bool, bool) {
         FontId::new(13.5, medium()),
         if blocked { FAINT } else { TEXT },
     );
+    let resp = if cut {
+        resp.on_hover_text(format!("{}\n{sub}", t.title))
+    } else {
+        resp
+    };
     (tick.clicked() && !blocked, resp.clicked())
 }
 
@@ -399,7 +407,7 @@ fn review_card(ui: &mut Ui, st: &mut CleanState, review: &[&Target]) {
         let bytes: u64 = picked.iter().map(|t| t.bytes).sum();
         ui.add_space(10.0);
         let idle = st.busy.is_none();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if button(ui, "Move to Recycle Bin", Tone::Quiet, idle && bytes > 0).clicked() {
                 let ctx = ui.ctx().clone();
                 st.run(&ctx, picked.clone(), How::RecycleBin);
@@ -478,7 +486,11 @@ fn side(ui: &mut Ui, st: &CleanState, targets: &[Target]) {
                 ui.available_width(),
                 DIM,
             );
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+            let (r, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+            if g.text() != l {
+                resp.on_hover_text(l);
+            }
             ui.painter().galley(r.min, g, DIM);
         }
         if let What::Paths { paths, .. } = &t.what
@@ -632,6 +644,7 @@ fn apps_card(ui: &mut Ui, st: &mut CleanState) {
             let x = rect.left() + 12.0;
             let text_w = (rect.width() - 12.0 - 220.0).max(60.0);
             let g = elide(ui, &a.name, FontId::new(13.5, semibold()), text_w, TEXT);
+            let mut cut = g.text() != a.name;
             ui.painter().galley(pos2(x, rect.top() + 9.0), g, TEXT);
             let when = match (known, a.last_used) {
                 (true, Some(t)) => ago(t),
@@ -657,7 +670,11 @@ fn apps_card(ui: &mut Ui, st: &mut CleanState) {
                 text_w,
                 FAINT,
             );
+            cut |= g.text() != sub;
             ui.painter().galley(pos2(x, rect.top() + 29.0), g, FAINT);
+            if cut {
+                resp.on_hover_text(format!("{}\n{sub}", a.name));
+            }
             if a.bytes > 0 && !st.uninstalling.contains_key(&a.name) {
                 ui.painter().text(
                     pos2(rect.right() - 112.0, rect.center().y),
@@ -755,11 +772,6 @@ fn progress_card(ui: &mut Ui, st: &CleanState) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(
-                RichText::new(format!("Cleaning {current}"))
-                    .size(15.0)
-                    .family(semibold()),
-            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{:.0}%", shown * 100.0))
@@ -767,6 +779,12 @@ fn progress_card(ui: &mut Ui, st: &CleanState) {
                         .family(medium())
                         .color(ACCENT),
                 );
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let doing = RichText::new(format!("Cleaning {current}"))
+                        .size(15.0)
+                        .family(semibold());
+                    ui.add(egui::Label::new(doing).truncate());
+                });
             });
         });
         ui.add_space(10.0);
