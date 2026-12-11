@@ -3,6 +3,13 @@
 Rustle is in **beta**: it has been used daily on one Windows 11 PC. Reports from other PCs are
 welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/choose).
 
+## 0.8.1 (2026-12-11)
+
+- **No more spinning pointer.** While an agent slept, Rustle checked its terminal several times a
+  minute with a small helper, and Claude Code hooks start one on every event. Windows showed the
+  "app starting" spinner for each, so the pointer kept spinning with nothing opening. The helpers
+  now tell Windows at once that they are ready.
+
 ## 0.8.0 (2026-12-10)
 
 - **Updates in one click.** Once a day Rustle asks GitHub whether a newer version is out (Settings
