@@ -315,6 +315,7 @@ pub const FIND_FIRST_EX_LARGE_FETCH: u32 = 2;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    pub fn GetCurrentThreadId() -> u32;
     pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
     pub fn CloseHandle(h: HANDLE) -> BOOL;
     pub fn GetCurrentProcess() -> HANDLE;
@@ -444,6 +445,8 @@ unsafe extern "system" {
     pub fn DefWindowProcW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
     pub fn DestroyWindow(hwnd: HWND) -> BOOL;
     pub fn PeekMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32, remove: u32) -> BOOL;
+    pub fn GetMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32) -> BOOL;
+    pub fn PostThreadMessageW(thread: u32, msg: u32, w: WPARAM, l: LPARAM) -> BOOL;
     pub fn TranslateMessage(msg: *const MSG) -> BOOL;
     pub fn DispatchMessageW(msg: *const MSG) -> LRESULT;
     pub fn PostMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> BOOL;

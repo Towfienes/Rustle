@@ -60,6 +60,24 @@ pub fn is_admin() -> bool {
     }
 }
 
+/// Windows shows the "app starting" spinner next to the pointer whenever a GUI-subsystem
+/// program starts, and keeps it for seconds when that program never asks for a message (a
+/// first GUI call even extends it). Rustle's quiet helpers (`--peek-console`, `--agent-event`)
+/// start many times a minute and never open a window, so the pointer kept spinning with
+/// nothing on screen. The first GetMessage turns the spinner off, so post one message to this
+/// thread and take it straight back.
+pub fn end_launch_cursor() {
+    // SAFETY: MSG is plain data; the posted WM_NULL makes GetMessageW return at once.
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        // a thread has no message queue until its first message call; this one makes it
+        PeekMessageW(&mut msg, 0, 0, 0, 0);
+        if PostThreadMessageW(GetCurrentThreadId(), 0, 0, 0) != 0 {
+            GetMessageW(&mut msg, 0, 0, 0);
+        }
+    }
+}
+
 pub fn exe_path() -> String {
     std::env::current_exe()
         .map(|p| p.display().to_string())
