@@ -172,25 +172,58 @@ fn exes_of(icon: &str, location: &str) -> Vec<String> {
     v
 }
 
+const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+
+/// Where apps register themselves: (key, per user, 32-bit view).
+fn uninstall_roots() -> [(std::io::Result<RegKey>, bool, bool); 3] {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    [
+        (
+            hklm.open_subkey_with_flags(UNINSTALL, KEY_READ),
+            false,
+            false,
+        ),
+        (
+            hklm.open_subkey_with_flags(UNINSTALL, KEY_READ | KEY_WOW64_32KEY),
+            false,
+            true,
+        ),
+        (
+            hkcu.open_subkey_with_flags(UNINSTALL, KEY_READ),
+            true,
+            false,
+        ),
+    ]
+}
+
+/// The folder every installed app says it lives in (games from Steam and others too).
+pub fn folders() -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for root in uninstall_roots().into_iter().filter_map(|r| r.0.ok()) {
+        for k in root
+            .enum_keys()
+            .flatten()
+            .filter_map(|s| root.open_subkey(s).ok())
+        {
+            let at: String = k.get_value("InstallLocation").unwrap_or_default();
+            let at = at.trim().trim_matches('"');
+            if !at.is_empty() {
+                out.push(at.into());
+            }
+        }
+    }
+    out
+}
+
 /// Installed apps that have their own uninstaller, with sizes and last runs. Slow-ish (reads
 /// the registry and a few folders): run off the UI thread. Second value: whether last runs are
 /// known at all.
 pub fn list() -> (Vec<InstalledApp>, bool) {
     let pf = prefetch();
-    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-    let roots = [
-        (hklm.open_subkey_with_flags(path, KEY_READ), false, false),
-        (
-            hklm.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_32KEY),
-            false,
-            true,
-        ),
-        (hkcu.open_subkey_with_flags(path, KEY_READ), true, false),
-    ];
     let mut apps: Vec<InstalledApp> = Vec::new();
-    for (root, user_root, wow32) in roots {
+    let path = UNINSTALL;
+    for (root, user_root, wow32) in uninstall_roots() {
         let Ok(root) = root else {
             continue;
         };

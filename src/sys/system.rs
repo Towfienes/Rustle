@@ -511,25 +511,6 @@ pub fn style_title_bar(title: &str, rgb: (u8, u8, u8), text: (u8, u8, u8)) -> bo
     }
 }
 
-/// Fixed drives: (letter like "C:", free bytes, total bytes).
-pub fn fixed_drives() -> Vec<(String, u64, u64)> {
-    const DRIVE_FIXED: u32 = 3;
-    let mask = unsafe { GetLogicalDrives() };
-    (0..26u8)
-        .filter(|i| mask & (1 << i) != 0)
-        .filter_map(|i| {
-            let root = format!("{}:\\", (b'A' + i) as char);
-            let w = wide(&root);
-            if unsafe { GetDriveTypeW(w.as_ptr()) } != DRIVE_FIXED {
-                return None;
-            }
-            let (mut free, mut total, mut tfree) = (0u64, 0u64, 0u64);
-            let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, &mut tfree) };
-            (ok != 0 && total > 0).then(|| (root[..2].to_string(), tfree, total))
-        })
-        .collect()
-}
-
 /// A System Restore point before a batch of tweaks. Windows allows one per 24 h by default and
 /// refuses when System Restore is off; both are reported as false, never as an error.
 pub fn restore_point(description: &str) -> bool {

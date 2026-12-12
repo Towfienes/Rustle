@@ -313,6 +313,19 @@ pub const FIND_EX_INFO_BASIC: i32 = 1;
 pub const FIND_EX_SEARCH_NAME_MATCH: i32 = 0;
 pub const FIND_FIRST_EX_LARGE_FETCH: u32 = 2;
 
+#[repr(C)]
+pub struct FILE_ID_DESCRIPTOR {
+    pub size: u32,
+    /// 0: a 64-bit file id.
+    pub kind: u32,
+    pub id: u64,
+    pub rest: u64,
+}
+
+pub const FILE_SHARE_DELETE: u32 = 4;
+/// Needed to open a folder rather than a file.
+pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
 /// `STARTUPINFOW.flags`: never show the "app starting" pointer for this launch.
 pub const STARTF_FORCEOFFFEEDBACK: u32 = 0x80;
 
@@ -399,6 +412,36 @@ unsafe extern "system" {
     pub fn Process32NextW(snap: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
     pub fn GlobalMemoryStatusEx(status: *mut MEMORYSTATUSEX) -> BOOL;
     pub fn GetLogicalDrives() -> u32;
+    pub fn SetThreadErrorMode(mode: u32, old: *mut u32) -> BOOL;
+    pub fn GetVolumeInformationW(
+        root: *const u16,
+        label: *mut u16,
+        label_len: u32,
+        serial: *mut u32,
+        max_name: *mut u32,
+        flags: *mut u32,
+        fs: *mut u16,
+        fs_len: u32,
+    ) -> BOOL;
+    pub fn DeviceIoControl(
+        h: HANDLE,
+        code: u32,
+        input: *const c_void,
+        in_len: u32,
+        output: *mut c_void,
+        out_len: u32,
+        returned: *mut u32,
+        overlapped: *mut c_void,
+    ) -> BOOL;
+    pub fn OpenFileById(
+        volume: HANDLE,
+        id: *const FILE_ID_DESCRIPTOR,
+        access: u32,
+        share: u32,
+        security: *const c_void,
+        flags: u32,
+    ) -> HANDLE;
+    pub fn GetFinalPathNameByHandleW(h: HANDLE, path: *mut u16, len: u32, flags: u32) -> u32;
     pub fn GetDriveTypeW(root: *const u16) -> u32;
     pub fn GetDiskFreeSpaceExW(
         root: *const u16,

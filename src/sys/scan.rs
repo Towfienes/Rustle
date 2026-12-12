@@ -4,7 +4,7 @@
 //! for writing, nothing is followed through a junction or link (those would count twice).
 
 use super::ffi::*;
-use crate::engine::disk::Dir;
+use crate::engine::disk::{Dir, Touched};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,6 +21,8 @@ pub struct Progress {
     pub files: AtomicU64,
     pub bytes: AtomicU64,
     pub cancel: AtomicBool,
+    /// The whole drive is being read, not only what changed.
+    pub full: AtomicBool,
 }
 
 /// List one folder: its files are counted into `d`, its subfolders are returned.
@@ -143,15 +145,42 @@ fn assemble(slot: Slot, done: &mut [Option<Dir>]) -> Dir {
     }
 }
 
+/// `old`, with only the `touched` folders read again. Folders that did not change keep what
+/// the last scan found, so the cost follows what changed, not the size of the drive.
+pub fn refresh(old: Dir, path: &Path, touched: &Touched, p: &Progress) -> Dir {
+    if p.cancel.load(Ordering::Relaxed) {
+        return old;
+    }
+    let next = |name: &str, sub: &Path, had: Option<Dir>| match (had, touched.kids.get(name)) {
+        (Some(d), Some(t)) => refresh(d, sub, t, p),
+        (Some(d), None) => d,
+        (None, _) => walk(name, sub, p),
+    };
+    let mut d;
+    if touched.relist(&old) {
+        d = Dir::new(&old.name);
+        let mut had: std::collections::HashMap<Box<str>, Dir> =
+            old.dirs.into_iter().map(|c| (c.name.clone(), c)).collect();
+        for (n, sub) in list(path, &mut d, p) {
+            let c = next(&n, &sub, had.remove(n.as_str()));
+            d.dirs.push(c);
+        }
+    } else {
+        d = old;
+        d.dirs = std::mem::take(&mut d.dirs)
+            .into_iter()
+            .map(|c| next(&c.name.clone(), &path.join(&*c.name), Some(c)))
+            .collect();
+    }
+    d.finish();
+    d
+}
+
 /// Walk `root` (like `C:\`). Blocks until done; run it on its own thread.
-pub fn scan(root: &str, p: &Progress) -> Dir {
+pub fn scan(root: &str, threads: usize, p: &Progress) -> Dir {
     let label = root.trim_end_matches('\\');
     let mut jobs = Vec::new();
     let top = skeleton(label, Path::new(root), 0, p, &mut jobs);
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .clamp(2, 16);
     let queue = Arc::new(Mutex::new((0..jobs.len()).rev().collect::<Vec<usize>>()));
     let results: Mutex<Vec<Option<Dir>>> = Mutex::new(vec![None; jobs.len()]);
     std::thread::scope(|s| {
@@ -187,7 +216,7 @@ mod tests {
         std::fs::write(base.join("top.bin"), vec![0u8; 1000]).unwrap();
         std::fs::write(deep.join("deep.bin"), vec![0u8; 3000]).unwrap();
         let p = Progress::default();
-        let d = scan(&format!("{}\\", base.display()), &p);
+        let d = scan(&format!("{}\\", base.display()), 4, &p);
         let _ = std::fs::remove_dir_all(&base);
         assert_eq!(d.size, 4000);
         assert_eq!(d.files, 2);
@@ -195,6 +224,72 @@ mod tests {
         // everything here is tiny, so it all folds into loose
         assert!(d.dirs.is_empty());
         assert_eq!(d.loose, 4000);
+    }
+
+    /// Changes, folds, new and deleted folders: a refresh must end up where a full scan does.
+    #[test]
+    fn a_refresh_matches_a_full_scan() {
+        const MB: usize = 1 << 20;
+        let base = std::env::temp_dir().join(format!("rustle-refresh-{}", std::process::id()));
+        let write = |rel: &str, bytes: usize| {
+            let f = base.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, vec![0u8; bytes]).unwrap();
+        };
+        write("big/a.bin", 3 * MB);
+        write("big/tiny/t.bin", 1000);
+        write("gone/g.bin", 2 * MB);
+        write("shrinks/s.bin", 2 * MB);
+        write("same/x.bin", 2 * MB);
+        let root = format!("{}\\", base.display());
+        let full = || scan(&root, 2, &Progress::default());
+        let before = full();
+        // a folder too small to keep grows; one goes; one falls under the limit; one is new
+        write("big/tiny/more.bin", 4 * MB);
+        std::fs::remove_dir_all(base.join("gone")).unwrap();
+        write("shrinks/s.bin", 10);
+        write("new/deep/n.bin", 5 * MB);
+        let mut t = Touched::default();
+        for at in ["big/tiny", "", "shrinks", "new", "new/deep"] {
+            t.add(at.split('/').filter(|s| !s.is_empty()));
+        }
+        let p = Progress::default();
+        let got = refresh(before, &base, &t, &p);
+        let want = full();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(got, want);
+    }
+
+    /// Manual, reads the real journal of C: without admin rights:
+    /// `cargo test --release journal_refresh -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn journal_refresh_of_c_drive() {
+        use crate::{engine::disk::fmt_bytes, sys::journal};
+        let threads = crate::sys::drives::list()[0].threads();
+        let secs = |t: std::time::Instant| t.elapsed().as_secs_f64();
+        let pos = journal::position("C:").expect("C: has a journal");
+        let t = std::time::Instant::now();
+        let old = scan("C:\\", threads, &Progress::default());
+        println!("full scan {:.1}s {}", secs(t), fmt_bytes(old.size));
+        // something to find, in a folder of its own
+        let base = std::env::temp_dir().join(format!("rustle-journal-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("found.bin"), vec![1u8; 40 << 20]).unwrap();
+        let t = std::time::Instant::now();
+        let (touched, _) = journal::changes("C:", pos).expect("the journal answers");
+        println!("journal read {:.2}s", secs(t));
+        let got = refresh(old, Path::new("C:\\"), &touched, &Progress::default());
+        println!("refresh done {:.2}s {}", secs(t), fmt_bytes(got.size));
+        let real = std::fs::canonicalize(&base).unwrap();
+        let real = real.to_string_lossy().replace(r"\\?\C:\", "");
+        let names: Vec<String> = real.split('\\').map(String::from).collect();
+        let at = got.find(&names);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(at.len(), names.len(), "the new folder is in the map");
+        let t = std::time::Instant::now();
+        let full = scan("C:\\", threads, &Progress::default());
+        println!("second full scan {:.1}s {}", secs(t), fmt_bytes(full.size));
     }
 
     /// Manual: `cargo test --release scan_c_drive -- --ignored --nocapture`.
@@ -206,18 +301,14 @@ mod tests {
         }
         let p = Progress::default();
         let t = std::time::Instant::now();
-        let d = scan("C:\\", &p);
-        let (free, total) = crate::sys::system::fixed_drives()
-            .into_iter()
-            .find(|x| x.0 == "C:")
-            .map(|x| (x.1, x.2))
-            .unwrap();
+        let c = crate::sys::drives::list().remove(0);
+        let d = scan("C:\\", c.threads(), &p);
         println!(
             "{:.1}s files={} scanned={} used={} nodes={} denied={}",
             t.elapsed().as_secs_f64(),
             d.files,
             crate::engine::disk::fmt_bytes(d.size),
-            crate::engine::disk::fmt_bytes(total - free),
+            crate::engine::disk::fmt_bytes(c.used()),
             count(&d),
             d.denied
         );

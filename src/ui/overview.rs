@@ -885,11 +885,13 @@ fn side_column(app: &mut App, ui: &mut Ui, st: Option<&Status>) {
     card(ui, |ui| {
         title(ui, "Drives");
         ui.add_space(6.0);
-        for (letter, free, total) in crate::sys::system::fixed_drives() {
+        app.drives.poll(ui.ctx());
+        for d in &app.drives.drives {
+            let (letter, free, total) = (&d.root, d.free, d.total);
             const GB: f64 = 1024.0 * 1024.0 * 1024.0;
             let used = 1.0 - free as f64 / total as f64;
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&letter).family(medium()));
+                ui.label(RichText::new(letter).family(medium()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!(

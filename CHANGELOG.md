@@ -3,6 +3,25 @@
 Rustle is in **beta**: it has been used daily on one Windows 11 PC. Reports from other PCs are
 welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/choose).
 
+## 0.8.2 (unreleased)
+
+- **Disk keeps up with your drive.** Once a built-in or external NTFS drive has been read, Rustle
+  asks Windows what changed and reads only that: under a second here, where a full read of 2.4
+  million files took 26 to 39. A drive that was resized is read again by itself, the free space is
+  always the current one, and a map that is out of date is dimmed and says so.
+- **Every drive, and USB.** With more than one drive, Disk opens on "This PC": each drive with what
+  it is and how full. USB drives and memory cards show up when plugged in, are only read when you
+  open them, and unplugging one halfway no longer leaves an empty map behind. Two USB drives that
+  take the same letter are never mixed up.
+- **Biggest files.** A new view lists the 100 biggest files where you are, without opening folder
+  after folder. Double-click shows one in File Explorer.
+- **What grew.** The side panel names the folders that grew most since an earlier scan.
+- **Safer deleting on other drives.** Windows and program folders on D: and other drives, and the
+  folders of installed apps anywhere, can no longer be deleted from Disk. USB sticks and memory
+  cards have no Recycle Bin, so Disk says so and always asks you to hold the button.
+- "Small items" opens when clicked, folders keep their colour between scans, and Windows' own files
+  have plain names: Recycle Bin, Virtual memory, Hibernation.
+
 ## 0.8.1 (2026-12-12)
 
 - **No more spinning pointer while an agent sleeps.** Rustle checks a sleeping agent's terminal with

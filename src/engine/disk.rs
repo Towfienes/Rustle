@@ -45,6 +45,10 @@ impl Dir {
         }
     }
 
+    fn child(&self, name: &str) -> Option<&Dir> {
+        self.dirs.iter().find(|c| &*c.name == name)
+    }
+
     /// Call once every child is in: totals up, folds the small folders, ranks the rest.
     pub fn finish(&mut self) {
         let mut kept = Vec::with_capacity(self.dirs.len());
@@ -168,10 +172,21 @@ pub struct Snapshot {
     /// Unix seconds.
     pub scanned_at: u64,
     pub took: f32,
+    /// (free, total) bytes of the drive when it was read.
+    pub space: (u64, u64),
+    /// Where the drive's change journal stood just before the read, when it has one.
+    pub journal: Option<JournalPos>,
     pub root: Dir,
 }
 
-const MAGIC: &[u8; 4] = b"RSD1";
+/// A place in an NTFS change journal: what came after it is all a refresh has to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JournalPos {
+    pub id: u64,
+    pub usn: u64,
+}
+
+const MAGIC: &[u8; 4] = b"RSD2";
 
 fn put_u(out: &mut Vec<u8>, mut v: u64) {
     loop {
@@ -215,6 +230,12 @@ pub fn encode(s: &Snapshot) -> Vec<u8> {
     put_s(&mut out, &s.drive);
     put_u(&mut out, s.scanned_at);
     put_u(&mut out, (s.took * 1000.0) as u64);
+    put_u(&mut out, s.space.0);
+    put_u(&mut out, s.space.1);
+    // journal ids are never 0
+    let j = s.journal.unwrap_or(JournalPos { id: 0, usn: 0 });
+    put_u(&mut out, j.id);
+    put_u(&mut out, j.usn);
     put_dir(&mut out, &s.root);
     out
 }
@@ -284,13 +305,160 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
     let drive = r.s()?;
     let scanned_at = r.u()?;
     let took = r.u()? as f32 / 1000.0;
+    let space = (r.u()?, r.u()?);
+    let (id, usn) = (r.u()?, r.u()?);
+    let journal = (id != 0).then_some(JournalPos { id, usn });
     let root = r.dir(0)?;
     (r.i == rest.len()).then_some(Snapshot {
         drive,
         scanned_at,
         took,
+        space,
+        journal,
         root,
     })
+}
+
+/// Folders that changed since a scan, as a tree of names from the drive's root.
+#[derive(Debug, Default)]
+pub struct Touched {
+    /// Something was added, removed or resized directly in this folder.
+    pub here: bool,
+    pub kids: std::collections::HashMap<String, Touched>,
+}
+
+impl Touched {
+    pub fn add<'a>(&mut self, names: impl Iterator<Item = &'a str>) {
+        let mut t = self;
+        for n in names {
+            t = t.kids.entry(n.to_string()).or_default();
+        }
+        t.here = true;
+    }
+
+    /// Must `d` itself be listed again? Yes when something changed right in it, or in a folder
+    /// that was too small to keep: that one is only a number in `d.loose`.
+    pub fn relist(&self, d: &Dir) -> bool {
+        self.here || self.kids.keys().any(|k| d.child(k).is_none())
+    }
+}
+
+/// A folder that grew: the names down to it, and by how much.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Growth {
+    pub path: Vec<String>,
+    pub bytes: u64,
+}
+
+/// Growth smaller than this is everyday noise.
+const MIN_GROWTH: u64 = 100 << 20;
+
+/// What grew most between two scans, as the deepest folders that explain it: a folder is
+/// named itself only when its subfolders do not account for most of its growth.
+pub fn growth(old: &Dir, new: &Dir, max: usize) -> Vec<Growth> {
+    fn walk(old: &Dir, new: &Dir, path: &mut Vec<String>, out: &mut Vec<Growth>) {
+        let grew = new.size.saturating_sub(old.size);
+        let kids: Vec<(&Dir, Option<&Dir>, u64)> = new
+            .dirs
+            .iter()
+            .map(|c| {
+                let o = old.child(&c.name);
+                (c, o, c.size.saturating_sub(o.map_or(0, |o| o.size)))
+            })
+            .filter(|k| k.2 >= MIN_GROWTH)
+            .collect();
+        let explained: u64 = kids.iter().map(|k| k.2).sum();
+        // a drive's root is never an answer by itself
+        if !path.is_empty() && explained * 10 < grew * 7 {
+            out.push(Growth {
+                path: path.clone(),
+                bytes: grew,
+            });
+            return;
+        }
+        for (c, o, bytes) in kids {
+            path.push(c.name.to_string());
+            match o {
+                Some(o) => walk(o, c, path, out),
+                None => out.push(Growth {
+                    path: path.clone(),
+                    bytes,
+                }),
+            }
+            path.pop();
+        }
+    }
+    let mut out = Vec::new();
+    walk(old, new, &mut Vec::new(), &mut out);
+    out.sort_by_key(|g| std::cmp::Reverse(g.bytes));
+    out.truncate(max);
+    out
+}
+
+/// The biggest files under `d`: (names from `d` to the file, bytes), biggest first.
+pub fn biggest(d: &Dir, max: usize) -> Vec<(Vec<String>, u64)> {
+    fn walk<'a>(d: &'a Dir, at: &mut Vec<&'a str>, max: usize, out: &mut Vec<(Vec<String>, u64)>) {
+        for (n, b) in &d.big_files {
+            // ranked inside each folder: once one is too small, so is the rest
+            if out.len() >= max && out.last().is_some_and(|l| l.1 >= *b) {
+                break;
+            }
+            let i = out.partition_point(|x| x.1 >= *b);
+            let path = at.iter().copied().chain([&**n]).map(String::from).collect();
+            out.insert(i, (path, *b));
+            out.truncate(max);
+        }
+        for c in &d.dirs {
+            if out.len() >= max && out.last().is_some_and(|l| l.1 >= c.size) {
+                break;
+            }
+            at.push(&c.name);
+            walk(c, at, max, out);
+            at.pop();
+        }
+    }
+    let mut out = Vec::new();
+    walk(d, &mut Vec::new(), max, &mut out);
+    out
+}
+
+pub fn is_recycle_bin(name: &str) -> bool {
+    name.eq_ignore_ascii_case("$Recycle.Bin")
+}
+
+/// Plain words for the names Windows uses at the top of a drive: (label, what it is).
+pub fn plain_name(name: &str) -> Option<(&'static str, &'static str)> {
+    const NAMES: [(&str, &str, &str); 5] = [
+        (
+            "$Recycle.Bin",
+            "Recycle Bin",
+            "Files you deleted, kept until you empty it. Click to empty it in Clean.",
+        ),
+        (
+            "pagefile.sys",
+            "Virtual memory",
+            "Windows moves memory here when RAM runs short. It sets the size itself.",
+        ),
+        (
+            "swapfile.sys",
+            "Virtual memory (Store apps)",
+            "Windows moves Store apps' memory here when they are paused.",
+        ),
+        (
+            "hiberfil.sys",
+            "Hibernation",
+            "What was in RAM, saved for hibernation and fast startup.",
+        ),
+        (
+            "System Volume Information",
+            "Restore points",
+            "Restore points and search data that Windows keeps for this drive.",
+        ),
+    ];
+    NAMES
+        .iter()
+        .find(|n| n.0.eq_ignore_ascii_case(name))
+        .map(|n| (n.1, n.2))
 }
 
 /// "just now", "12 min ago", "3 h ago", "2 days ago".
@@ -319,25 +487,40 @@ pub enum BlockKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
+    /// What the map shows.
     pub label: String,
+    /// The real file or folder name; empty for blocks that stand for several things.
+    pub name: String,
     pub bytes: u64,
     pub kind: BlockKind,
+}
+
+fn shown(name: &str) -> String {
+    plain_name(name).map_or(name, |n| n.0).to_string()
 }
 
 /// The blocks for one folder, biggest first. `system` is added as its own block (the drive
 /// level passes the used space the scan could not account for).
 pub fn blocks(d: &Dir, system: u64) -> Vec<Block> {
+    blocks_in(d, system, 0)
+}
+
+/// `blocks`, after opening the "small items" block `opened` times: each time only what that
+/// block held is left, laid out on its own.
+pub fn blocks_in(d: &Dir, system: u64, opened: usize) -> Vec<Block> {
     let mut out: Vec<Block> = d
         .dirs
         .iter()
         .enumerate()
         .map(|(i, c)| Block {
-            label: c.name.to_string(),
+            label: shown(&c.name),
+            name: c.name.to_string(),
             bytes: c.size,
             kind: BlockKind::Dir(i),
         })
         .chain(d.big_files.iter().map(|(n, b)| Block {
-            label: n.to_string(),
+            label: shown(n),
+            name: n.to_string(),
             bytes: *b,
             kind: BlockKind::File,
         }))
@@ -345,6 +528,7 @@ pub fn blocks(d: &Dir, system: u64) -> Vec<Block> {
     if d.loose > 0 {
         out.push(Block {
             label: format!("{} small files", group_digits(d.loose_files)),
+            name: String::new(),
             bytes: d.loose,
             kind: BlockKind::Loose,
         });
@@ -352,29 +536,41 @@ pub fn blocks(d: &Dir, system: u64) -> Vec<Block> {
     if system > 0 {
         out.push(Block {
             label: "System files".into(),
+            name: String::new(),
             bytes: system,
             kind: BlockKind::System,
         });
     }
     out.retain(|b| b.bytes > 0);
     out.sort_by_key(|a| std::cmp::Reverse(a.bytes));
-    // anything under 0.5% of the folder is a sliver on screen: merge the tail
-    let total: u64 = out.iter().map(|b| b.bytes).sum();
-    let tiny = total / 200;
-    let cut = out
-        .iter()
-        .position(|b| b.bytes < tiny)
-        .unwrap_or(out.len())
-        .min(MAX_BLOCKS);
+    for _ in 0..opened {
+        let cut = tail(&out);
+        if out.len() - cut > 1 {
+            out.drain(..cut);
+        }
+    }
+    let cut = tail(&out);
     if out.len() - cut > 1 {
         let rest: Vec<Block> = out.split_off(cut);
         out.push(Block {
             label: format!("{} small items", rest.len()),
+            name: String::new(),
             bytes: rest.iter().map(|b| b.bytes).sum(),
             kind: BlockKind::More,
         });
     }
     out
+}
+
+/// Where the blocks too small to draw begin, in a list ranked by size.
+fn tail(out: &[Block]) -> usize {
+    // anything under 0.5% of the folder is a sliver on screen: merge the tail
+    let total: u64 = out.iter().map(|b| b.bytes).sum();
+    let tiny = total / 200;
+    out.iter()
+        .position(|b| b.bytes < tiny)
+        .unwrap_or(out.len())
+        .min(MAX_BLOCKS)
 }
 
 /// 1234567 as "1,234,567".
@@ -501,10 +697,16 @@ mod tests {
             drive: "C:".into(),
             scanned_at: 1_796_000_000,
             took: 7.25,
+            space: (243 << 30, 953 << 30),
+            journal: Some(JournalPos {
+                id: 0x01DC_55AA_0000_1234,
+                usn: 99_000_000,
+            }),
             root: sample(),
         };
-        let b = encode(&s);
-        assert_eq!(decode(&b), Some(s));
+        assert_eq!(decode(&encode(&s)), Some(s.clone()));
+        let usb = Snapshot { journal: None, ..s };
+        assert_eq!(decode(&encode(&usb)), Some(usb));
     }
 
     #[test]
@@ -513,6 +715,8 @@ mod tests {
             drive: "C:".into(),
             scanned_at: 1,
             took: 1.0,
+            space: (1, 2),
+            journal: None,
             root: sample(),
         };
         let b = encode(&s);
@@ -524,8 +728,9 @@ mod tests {
         // a count far bigger than the file must not allocate it
         let mut huge = MAGIC.to_vec();
         put_s(&mut huge, "C:");
-        put_u(&mut huge, 1);
-        put_u(&mut huge, 1);
+        for _ in 0..6 {
+            put_u(&mut huge, 1);
+        }
         put_s(&mut huge, "root");
         for _ in 0..5 {
             put_u(&mut huge, 0);
@@ -573,6 +778,90 @@ mod tests {
             "Users was passed through: back to C:"
         );
         assert!(up(&root, &[]).is_empty());
+    }
+
+    #[test]
+    fn small_items_open_into_their_own_map() {
+        let mut kids = vec![dir("big", &[1000 * MB], vec![])];
+        for i in 0..10 {
+            kids.push(dir(&format!("s{i}"), &[MB + i], vec![]));
+        }
+        let d = dir("root", &[], kids);
+        let b = blocks_in(&d, 0, 1);
+        assert_eq!(b.len(), 10, "{b:?}");
+        assert!(b.iter().all(|x| matches!(x.kind, BlockKind::Dir(_))));
+        // indices still point into the folder
+        let BlockKind::Dir(i) = b[0].kind else {
+            panic!()
+        };
+        assert_eq!(*d.dirs[i].name, *b[0].name);
+        // opening again when nothing is left to open changes nothing
+        assert_eq!(blocks_in(&d, 0, 2), b);
+    }
+
+    #[test]
+    fn windows_names_read_plainly_and_keep_their_path() {
+        let d = dir("C:", &[], vec![dir("$RECYCLE.BIN", &[5 * MB], vec![])]);
+        let b = blocks(&d, 0);
+        assert_eq!(b[0].label, "Recycle Bin");
+        assert_eq!(b[0].name, "$RECYCLE.BIN");
+        assert!(plain_name("my pagefile.sys notes").is_none());
+    }
+
+    #[test]
+    fn growth_names_the_folder_that_explains_it() {
+        let old = sample();
+        let mut new = sample();
+        // 400 MB more in code, a new 200 MB folder, 50 MB more in Windows (noise)
+        let me = &mut new.dirs[0].dirs[0];
+        let code = me.dirs.iter_mut().find(|d| &*d.name == "code").unwrap();
+        code.add_file("new.bin", 400 * MB);
+        code.finish();
+        me.dirs.push(dir("video", &[200 * MB], vec![]));
+        me.finish();
+        new.dirs[0].finish();
+        new.dirs[1].add_file("w.bin", 50 * MB);
+        new.dirs[1].finish();
+        new.finish();
+        let g = growth(&old, &new, 5);
+        let got: Vec<(String, u64)> = g.iter().map(|g| (g.path.join("/"), g.bytes / MB)).collect();
+        assert_eq!(
+            got,
+            [
+                ("Users/me/code".into(), 400),
+                ("Users/me/video".into(), 200)
+            ]
+        );
+        assert_eq!(growth(&old, &new, 1).len(), 1);
+        assert!(growth(&new, &old, 5).is_empty(), "shrinking is not growth");
+    }
+
+    #[test]
+    fn biggest_files_come_from_the_whole_tree() {
+        let root = sample();
+        let b = biggest(&root, 3);
+        let got: Vec<(String, u64)> = b.iter().map(|x| (x.0.join("/"), x.1 / MB)).collect();
+        assert_eq!(
+            got,
+            [
+                ("Users/me/code/f0".into(), 300),
+                ("Users/me/games/f0".into(), 200),
+                ("Windows/f0".into(), 90)
+            ]
+        );
+        assert_eq!(biggest(&root, 100).len(), 4);
+    }
+
+    #[test]
+    fn a_change_in_a_folded_folder_relists_its_parent() {
+        let root = sample();
+        let mut t = Touched::default();
+        t.add(["Users", "me", "tiny"].into_iter());
+        assert!(!t.relist(&root), "Users is kept, so C: itself is fine");
+        let users = &root.dirs[0];
+        let me = &users.dirs[0];
+        let t = &t.kids["Users"].kids["me"];
+        assert!(t.relist(me), "tiny is only a number in me");
     }
 
     #[test]

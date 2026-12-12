@@ -24,7 +24,22 @@ pub struct Places {
     pub system: Vec<PathBuf>,
     /// C:\Users\you
     pub profile: PathBuf,
+    /// Folders installed apps registered as their own. Only Disk fills this in.
+    pub apps: Vec<PathBuf>,
+    /// Letters (lowercase) of USB sticks and memory cards: no Windows or apps live there.
+    pub sticks: Vec<char>,
 }
+
+/// Folders at the top of any other built-in or external drive that belong to a Windows there:
+/// a second installation, or programs the user moved off C:.
+const WINDOWS_TOPS: [&str; 6] = [
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "users",
+    "recovery",
+];
 
 fn norm(p: &Path) -> Option<String> {
     // a path that climbs (..) or is relative could point anywhere: refuse it
@@ -146,8 +161,10 @@ pub fn disk_refusal(path: &Path, places: &Places) -> Option<&'static str> {
     if !profile.is_empty() && under(&p, &format!("{profile}\\appdata")) {
         return Some("Apps keep their data here; uninstall the app instead.");
     }
+    let home_drive = norm(&places.windows).is_some_and(|w| w.get(..2) == p.get(..2));
+    let stick = !home_drive && p.chars().next().is_some_and(|c| places.sticks.contains(&c));
     // C:\Users itself and other accounts' folders
-    if parts.len() <= 3 && parts.get(1) == Some(&"users") {
+    if !stick && parts.len() <= 3 && parts.get(1) == Some(&"users") {
         return Some("A user account's folder.");
     }
     // and everything inside other accounts (Public and Default too): Rustle runs as admin,
@@ -158,6 +175,16 @@ pub fn disk_refusal(path: &Path, places: &Places) -> Option<&'static str> {
         && !under(&p, &profile)
     {
         return Some("Another account's files.");
+    }
+    if !stick && !home_drive && parts.get(1).is_some_and(|t| WINDOWS_TOPS.contains(t)) {
+        return Some("A Windows or program folder on this drive.");
+    }
+    // an app's own folder, what is in it, and anything that would take it along
+    if places.apps.iter().filter_map(|a| norm(a)).any(|a| {
+        // "D:\" or a path with no folder in it says nothing about where the app is
+        a.len() > 3 && a.contains('\\') && (under(&p, &a) || under(&a, &p))
+    }) {
+        return Some("An installed app lives here; uninstall it instead.");
     }
     // all of Windows and the program folders, even the caches Clean may empty
     let system = std::iter::once(&places.windows).chain(places.system.iter());
@@ -264,6 +291,7 @@ mod tests {
                 r"C:\ProgramData".into(),
             ],
             profile: r"C:\Users\lam".into(),
+            ..Places::default()
         }
     }
 
@@ -420,6 +448,44 @@ mod tests {
             r"C:\Users\lam\Projects\app\.git",
         ] {
             assert!(disk_refusal(&p(s), &pl).is_some(), "{s} must be refused");
+        }
+    }
+
+    #[test]
+    fn disk_guards_windows_and_apps_on_other_drives() {
+        let pl = Places {
+            apps: vec![
+                r"D:\Riot Games\VALORANT\live".into(),
+                r"E:\".into(),
+                PathBuf::new(),
+            ],
+            sticks: vec!['f'],
+            ..places()
+        };
+        for s in [
+            r"D:\Windows\System32",
+            r"D:\Program Files",
+            r"D:\Program Files (x86)\Steam\steam.exe",
+            r"D:\ProgramData\x",
+            r"D:\Users\old\Documents",
+            r"D:\$RECYCLE.BIN\S-1",
+            r"F:\System Volume Information",
+            // installed: the folder, inside it, and the folder that holds it
+            r"D:\Riot Games\VALORANT\live",
+            r"D:\Riot Games\VALORANT\live\game.pak",
+            r"D:\Riot Games",
+        ] {
+            assert!(disk_refusal(&p(s), &pl).is_some(), "{s} must be refused");
+        }
+        for s in [
+            r"D:\Games\Old",
+            r"D:\Backup\Windows",
+            // "E:\" as an install folder must not lock the whole drive
+            r"E:\Films\a.mkv",
+            r"F:\Windows\setup.iso",
+            r"F:\Users\photos",
+        ] {
+            assert_eq!(disk_refusal(&p(s), &pl), None, "{s} should be allowed");
         }
     }
 
