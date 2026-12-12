@@ -313,6 +313,39 @@ pub const FIND_EX_INFO_BASIC: i32 = 1;
 pub const FIND_EX_SEARCH_NAME_MATCH: i32 = 0;
 pub const FIND_FIRST_EX_LARGE_FETCH: u32 = 2;
 
+/// `STARTUPINFOW.flags`: never show the "app starting" pointer for this launch.
+pub const STARTF_FORCEOFFFEEDBACK: u32 = 0x80;
+
+#[repr(C)]
+pub struct STARTUPINFOW {
+    pub cb: u32,
+    pub reserved: *mut u16,
+    pub desktop: *mut u16,
+    pub title: *mut u16,
+    pub x: u32,
+    pub y: u32,
+    pub x_size: u32,
+    pub y_size: u32,
+    pub x_chars: u32,
+    pub y_chars: u32,
+    pub fill: u32,
+    pub flags: u32,
+    pub show: u16,
+    pub cb_reserved2: u16,
+    pub reserved2: *mut u8,
+    pub std_input: HANDLE,
+    pub std_output: HANDLE,
+    pub std_error: HANDLE,
+}
+
+#[repr(C)]
+pub struct PROCESS_INFORMATION {
+    pub process: HANDLE,
+    pub thread: HANDLE,
+    pub pid: u32,
+    pub tid: u32,
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
@@ -331,6 +364,20 @@ unsafe extern "system" {
     pub fn SetPriorityClass(h: HANDLE, class: u32) -> BOOL;
     pub fn SetProcessInformation(h: HANDLE, class: i32, info: *const c_void, size: u32) -> BOOL;
     pub fn TerminateProcess(h: HANDLE, code: u32) -> BOOL;
+    pub fn CreateProcessW(
+        app: *const u16,
+        cmd: *mut u16,
+        process_attrs: *const c_void,
+        thread_attrs: *const c_void,
+        inherit: BOOL,
+        flags: u32,
+        env: *const c_void,
+        dir: *const u16,
+        startup: *const STARTUPINFOW,
+        info: *mut PROCESS_INFORMATION,
+    ) -> BOOL;
+    pub fn WaitForSingleObject(h: HANDLE, ms: u32) -> u32;
+    pub fn GetExitCodeProcess(h: HANDLE, code: *mut u32) -> BOOL;
     pub fn QueryFullProcessImageNameW(h: HANDLE, flags: u32, buf: *mut u16, size: *mut u32)
     -> BOOL;
     pub fn K32EmptyWorkingSet(h: HANDLE) -> BOOL;

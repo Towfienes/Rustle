@@ -8,7 +8,7 @@
 //! the terminal closes meanwhile, Windows ends whoever is attached. Only the helper may die.
 
 use super::ffi::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const PEEK_ARG: &str = "--peek-console";
 
@@ -82,38 +82,72 @@ unsafe fn peek_attached() -> i32 {
 /// Watcher side: run the helper on the agent's root process (it is attached to the console;
 /// the console host is not). True when a key is waiting; a helper that fails, or takes more
 /// than a second, counts as "could not look" and is killed.
+///
+/// Started with CreateProcessW, not `std::process`: Rustle is a window program, so each launch
+/// could show the "app starting" spinner next to the pointer, several times a minute with
+/// nothing opening. Only STARTF_FORCEOFFFEEDBACK stops that, and std's switch for it is unstable.
 pub fn key_waiting(pid: u32) -> bool {
-    use std::os::windows::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    let Ok(mut child) = std::process::Command::new(exe)
-        .arg(PEEK_ARG)
-        .arg(pid.to_string())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-    else {
-        return false;
-    };
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.code() == Some(KEY_WAITING),
-            Ok(None) if start.elapsed() < HELPER_WAIT => {
-                std::thread::sleep(Duration::from_millis(5))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
+    let exe = exe.to_string_lossy();
+    run_quietly(&exe, &format!("{PEEK_ARG} {pid}"), HELPER_WAIT) == Some(KEY_WAITING)
+}
+
+/// Run `exe args` with no window and no pointer spinner. Its exit code, or None when it did not
+/// start or had to be killed after `wait`.
+fn run_quietly(exe: &str, args: &str, wait: Duration) -> Option<i32> {
+    let app = wide(exe);
+    let mut cmd = wide(&format!("\"{exe}\" {args}"));
+    // SAFETY: both structs are plain data, all strings are NUL-terminated and outlive the call,
+    // and the two handles returned are owned (and closed) here.
+    unsafe {
+        let mut startup: STARTUPINFOW = std::mem::zeroed();
+        startup.cb = size_of::<STARTUPINFOW>() as u32;
+        startup.flags = STARTF_FORCEOFFFEEDBACK;
+        let mut info: PROCESS_INFORMATION = std::mem::zeroed();
+        if CreateProcessW(
+            app.as_ptr(),
+            cmd.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            CREATE_NO_WINDOW,
+            std::ptr::null(),
+            std::ptr::null(),
+            &startup,
+            &mut info,
+        ) == 0
+        {
+            return None;
         }
+        let process = Handle(info.process);
+        drop(Handle(info.thread));
+        if WaitForSingleObject(process.0, wait.as_millis() as u32) != 0 {
+            TerminateProcess(process.0, COULD_NOT_LOOK as u32);
+            return None;
+        }
+        let mut code = 0u32;
+        (GetExitCodeProcess(process.0, &mut code) != 0).then_some(code as i32)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_run_reports_the_exit_code_and_gives_up_in_time() {
+        let cmd = format!(
+            "{}\\System32\\cmd.exe",
+            std::env::var("SystemRoot").unwrap()
+        );
+        let long = Duration::from_secs(20);
+        assert_eq!(run_quietly(&cmd, "/c exit 1", long), Some(1));
+        assert_eq!(run_quietly("C:\\no such.exe", "", long), None);
+        // waits for input that never comes: killed
+        assert_eq!(run_quietly(&cmd, "/k", Duration::from_millis(50)), None);
+    }
 
     fn rec(event_type: u16, down: u32) -> INPUT_RECORD {
         let mut r = INPUT_RECORD::default();

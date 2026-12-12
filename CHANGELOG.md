@@ -3,6 +3,12 @@
 Rustle is in **beta**: it has been used daily on one Windows 11 PC. Reports from other PCs are
 welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/choose).
 
+## 0.8.1 (2026-12-12)
+
+- **No more spinning pointer while an agent sleeps.** Rustle checks a sleeping agent's terminal with
+  a small helper, sometimes several times a minute, and Windows could show the "app starting"
+  spinner for it with nothing opening. The helper now starts with that spinner switched off.
+
 ## 0.8.0 (2026-12-10)
 
 - **Updates in one click.** Once a day Rustle asks GitHub whether a newer version is out (Settings
