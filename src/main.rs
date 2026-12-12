@@ -118,8 +118,6 @@ fn claim_window(dev: bool) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // first, before any role: a launch that never shows a window must not leave the pointer spinning
-    sys::system::end_launch_cursor();
     // Started by a Claude Code hook: hand the event to the watcher and leave at once. Never
     // installs, elevates or opens anything.
     if args.iter().any(|a| a == engine::hooks::HOOK_ARG) {
