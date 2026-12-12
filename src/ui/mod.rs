@@ -6,6 +6,7 @@ mod boost;
 mod clean;
 mod debloat;
 mod disk;
+mod drives;
 pub mod farewell;
 mod lists;
 mod memory;
@@ -110,6 +111,7 @@ pub struct App {
     /// Optimize RAM pressed: (egui time, unix seconds) until its result has played
     optimize: Option<(f64, u64)>,
     disk: disk::DiskState,
+    drives: crate::sys::drives::Watch,
     clean: clean::CleanState,
     startup: startup::StartupState,
     // lists page
@@ -259,6 +261,7 @@ impl App {
             mem_selected: None,
             optimize: None,
             disk: disk::DiskState::default(),
+            drives: Default::default(),
             clean: clean::CleanState::default(),
             startup: startup::StartupState::default(),
             running_names: Vec::new(),

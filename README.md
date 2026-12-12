@@ -195,7 +195,9 @@ src/
     system.rs      elevation, tasks, services, power plans, drives
     browsers.rs    tab sleep through browser policies, with backup
     gpu.rs         GPU load from performance counters (window only)
-    scan.rs        parallel disk scan
+    scan.rs        parallel disk scan, and reading only what changed
+    journal.rs     the NTFS change journal
+    drives.rs      drives in this PC, USB included
     clean.rs       finding and deleting clean-up items
     installed.rs   installed apps and their own uninstallers
     install.rs     installing Rustle, Installed apps entry, self-removal
@@ -216,7 +218,8 @@ Everything Rustle writes lives in `%APPDATA%\Rustle\`:
 - `commands\`: requests from the window, picked up by the watcher at once
 - `boost.json`: the steps of the last game mode switch, for the card
 - `debloat-backup.json`: every debloat change with its previous value
-- `disk-C.bin`: the last disk scan, so Disk opens at once
+- `disk-<letter>-<serial>.bin`: the last scan of each drive, so Disk opens at once; `.prev` is an
+  older one, to say what grew
 - `deletions.log`: everything Clean or Disk deleted
 
 ## Uninstall

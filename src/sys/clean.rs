@@ -92,6 +92,22 @@ pub fn places() -> Places {
         windows: long(env("WINDIR")),
         system: system.into_iter().map(long).collect(),
         profile: long(env("USERPROFILE")),
+        ..Places::default()
+    }
+}
+
+/// `places` with what only Disk needs: where installed apps live and which drives are sticks.
+/// Reads the registry, so the window asks once per visit, and deleting asks again.
+pub fn disk_places() -> Places {
+    Places {
+        apps: super::installed::folders(),
+        sticks: super::drives::list()
+            .iter()
+            .filter(|d| d.kind == super::drives::Kind::Stick)
+            .filter_map(|d| d.root.chars().next())
+            .map(|c| c.to_ascii_lowercase())
+            .collect(),
+        ..places()
     }
 }
 
@@ -752,7 +768,7 @@ pub fn clean_with(t: &Target, how: How, step: &mut dyn FnMut(u64)) -> Outcome {
 /// `engine::clean::disk_refusal` again right here, a whole git repo with changes not committed
 /// is left alone, and every deletion is logged. `step` gets the bytes handled after each one.
 pub fn delete_picked(paths: &[(PathBuf, u64)], how: How, step: &mut dyn FnMut(u64)) -> Outcome {
-    delete_picked_in(paths, how, step, &places())
+    delete_picked_in(paths, how, step, &disk_places())
 }
 
 /// `delete_picked` against given places (tests use their own, never the real profile).
