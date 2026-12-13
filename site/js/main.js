@@ -10,11 +10,14 @@
 
   // Nav turns solid once the page moves.
   const nav = document.querySelector('.nav');
-  const onNav = () => nav.classList.toggle('is-solid', window.scrollY > 24);
+  const onNav = () => {
+    nav.classList.toggle('is-solid', window.scrollY > 24);
+    nav.classList.toggle('past-hero', window.scrollY > window.innerHeight * 0.8);
+  };
   addEventListener('scroll', onNav, { passive: true });
   onNav();
 
-  // "network" is split into letters for the trust section; screen readers get the word once.
+  // "phones" is split into letters for the trust section; screen readers get the word once.
   const net = document.querySelector('.net');
   if (net) {
     const word = net.textContent;
@@ -189,7 +192,7 @@
     });
   }
 
-  // ---------- 05 trust: "network" sets letter by letter, then oxidises ----------
+  // ---------- 05 trust: "phones" sets letter by letter, then oxidises ----------
   function trust() {
     gsap.timeline({ scrollTrigger: { trigger: '.trust', start: 'top 60%', toggleActions: 'play none none reverse' } })
       .from('.net .ch', { yPercent: 70, rotate: 8, autoAlpha: 0, duration: 0.7, stagger: 0.05, ease: 'expo.out' })
@@ -234,7 +237,7 @@
     let lastMove = -1e9;
     let center = { x: 0, y: 0, r: 500 };
     let gl = null; let draw = null;
-    let visible = true; let raf = 0;
+    let visible = true; let raf = 0; let last = 0;
 
     const measure = () => {
       const h = hero.getBoundingClientRect();
@@ -261,13 +264,16 @@
     };
 
     const frame = (now) => {
+      // Same glide at any refresh rate, and at the idle rate below.
+      const k = 1 - 0.915 ** (Math.min(now - last, 100) / 16.7);
+      last = now;
       if (now - lastMove > 2500) {
         const t = now / 1000;
         tx = center.x + Math.cos(t * 0.45) * center.r * 0.46;
         ty = center.y + Math.sin(t * 0.6) * center.r * 0.3;
       }
-      mx += (tx - mx) * 0.085;
-      my += (ty - my) * 0.085;
+      mx += (tx - mx) * k;
+      my += (ty - my) * k;
       const r = radius();
       for (const c of chips) {
         const awake = Math.hypot(c.x - mx, c.y - my) < r * 0.75;
@@ -284,7 +290,12 @@
       }
     };
 
-    const loop = (now) => { raf = requestAnimationFrame(loop); frame(now); };
+    // The light drifts slowly by itself: 30 frames a second is plenty until someone points at it.
+    const loop = (now) => {
+      raf = requestAnimationFrame(loop);
+      const gap = now - lastMove > 2500 && state.intro === 1 ? 32 : 15;
+      if (now - last >= gap) frame(now);
+    };
     const start = () => { if (!raf && visible && !document.hidden && !reduce) raf = requestAnimationFrame(loop); };
     const stop = () => { cancelAnimationFrame(raf); raf = 0; };
 
