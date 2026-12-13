@@ -14,6 +14,9 @@ administrator rights does on their PC. Being public does not make it free to tak
    c. Change your own copy for your own use, without sharing it.
    d. Fork this repository on GitHub and change it only to send those changes back to this
       project as pull requests.
+   e. If Lamng Ngo has added you as a collaborator of this repository, work on it directly:
+      make branches, change the code, build and test it, and merge what Lamng Ngo approves.
+      This is for working on Rustle only; section 2 still applies to anything outside it.
 
 2. What you may not do without written permission from Lamng Ngo
 

@@ -38,6 +38,9 @@ Read [AGENTS.md](AGENTS.md) before touching the engine. The short version:
 
 ## License of your contribution
 
+Contributions are welcome, from collaborators working in this repository and from anyone through
+a fork and a pull request (LICENSE section 1).
+
 Rustle is under the [Rustle License](LICENSE), Copyright (C) 2026 Lamng Ngo. By sending a pull
 request you confirm you have the right to submit it, and you give Lamng Ngo a permanent licence to
 use, change and relicense it as part of Rustle (section 3 of the license). You keep the copyright
