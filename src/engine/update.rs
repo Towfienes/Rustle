@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! New versions: what GitHub Releases says, whether it is newer, what to tell the user and
 //! when. Rustle's only network use is asking GitHub once a day and, when the user clicks

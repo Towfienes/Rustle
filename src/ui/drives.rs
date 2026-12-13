@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! "This PC" on the Disk page: every drive as a card, with what it is, how full it is and when
 //! its map was read. Click one to open its map. Nothing is read until then.

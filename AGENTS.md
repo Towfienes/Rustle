@@ -143,8 +143,12 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   list made every Java app a game, so config v4 renames it. PrismLauncher runs plain javaw.exe.
 - Optimize RAM never trims VMs or Android emulators (`engine::ram::is_vm_host`: qemu-system-*, vmmem,
   VirtualBox, VMware, BlueStacks, LDPlayer, Nox, MEmu): trimming a guest OS makes it page for minutes.
-- License: MIT (the user chose it over GPL: anyone may take and share the code). Every .rs file starts
-  with the SPDX line and "Copyright (C) 2026 Lamng Ngo"; keep it on new files. Settings > About shows it.
+- License: "Rustle License", source available, all rights reserved, from 0.8.2 (user, 2026-12-13:
+  friends may contribute, nobody may take the code into their own project, by hand or with AI).
+  0.8.1 and earlier stay MIT. Contributions grant Lamng a relicensable licence (LICENSE section 3).
+  Third-party MIT notices (WinUtil, Win11Debloat) live in THIRD-PARTY-NOTICES.md. Every .rs file
+  starts with `// SPDX-License-Identifier: LicenseRef-Rustle` and "Copyright (C) 2026 Lamng Ngo";
+  keep it on new files. Settings > About shows it.
 - Tests must not write to the user's data folder (`sys::clean::log` goes to temp under `cfg(test)`).
 - Network: only the update check (once a day, `check_updates`, GitHub Releases API) and the download
   the user clicks, both through System32 `curl.exe` (`sys/update.rs`); no HTTP code, no telemetry.

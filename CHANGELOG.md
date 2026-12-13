@@ -19,6 +19,16 @@ welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/c
 - **Safer deleting on other drives.** Windows and program folders on D: and other drives, and the
   folders of installed apps anywhere, can no longer be deleted from Disk. USB sticks and memory
   cards have no Recycle Bin, so Disk says so and always asks you to hold the button.
+- **Deleting is harder to get wrong.** Disk leaves a folder alone when a git repo with changes not
+  committed sits anywhere inside it (not only at its top), or when it holds files that live only in
+  the cloud. Deleting from OneDrive, Dropbox or Google Drive always asks first and says it goes from
+  the cloud too. The Recycle Bin now counts a whole delete: Windows would empty the first items for
+  good to make room for the last. Deleting for good goes file by file, so one file in use no longer
+  stops the rest, read-only files go too, and what really went is counted and logged.
+- Clean now says when something was too big for the Recycle Bin and was kept.
+- **New license.** From 0.8.2 Rustle is source available under the Rustle License: free to use and
+  to read, but its code may not be copied into other projects, by hand or with AI. 0.8.1 and earlier
+  stay MIT.
 - "Small items" opens when clicked, folders keep their colour between scans, and Windows' own files
   have plain names: Recycle Bin, Virtual memory, Hibernation.
 

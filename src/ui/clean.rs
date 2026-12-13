@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Clean: safe leftovers in one click, your own files only when you tick them.
 
@@ -129,6 +129,7 @@ impl CleanState {
                 total.bytes += o.bytes;
                 total.items += o.items;
                 total.skipped += o.skipped;
+                total.too_big += o.too_big;
                 if let Ok(mut p) = progress.lock() {
                     p.done = start + t.bytes;
                     p.freed = total.bytes;

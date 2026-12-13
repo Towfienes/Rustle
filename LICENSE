@@ -1,21 +1,59 @@
-MIT License
+Rustle License
 
-Copyright (c) 2026 Lamng Ngo
+Copyright (C) 2026 Lamng Ngo. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Rustle's source code is public so that people can see what a program running with
+administrator rights does on their PC. Being public does not make it free to take.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. What you may do
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+   a. Read the source code, here or in a fork on GitHub, to learn how Rustle works and to
+      check that it is safe.
+   b. Download Rustle from its official GitHub releases, or build it from this source, and
+      use it on your own computers, at home or at work, free of charge.
+   c. Change your own copy for your own use, without sharing it.
+   d. Fork this repository on GitHub and change it only to send those changes back to this
+      project as pull requests.
+
+2. What you may not do without written permission from Lamng Ngo
+
+   a. Copy any part of the source code, the design or the other files of this repository
+      into another program, project or product, whether free or paid, open or closed.
+   b. Rewrite, translate into another programming language, summarise or paraphrase the
+      source code to get around point (a). Doing it by hand, with an AI assistant, an
+      agent or any other tool makes no difference: the result is still a copy.
+   c. Give the source code, or files made from it, to an AI system for it to produce code
+      for another project, or use them to train or tune an AI model or to build a dataset.
+   d. Publish, share, sell, rent or host Rustle, changed or not, or any build of it,
+      anywhere other than this repository and its releases.
+   e. Use the name "Rustle", its logo or anything that looks like them for another program.
+
+   Ideas, measurements and knowledge of how Windows behaves are not owned by anyone: you
+   may learn from Rustle and build your own program in your own way. What you may not do
+   is take its code or files to do it.
+
+3. Contributions
+
+   By sending a pull request, a patch or any other contribution, you confirm that you have
+   the right to send it, and you give Lamng Ngo a permanent, worldwide, free and
+   irrevocable licence to use, change, publish and relicense it as part of Rustle. You keep
+   the copyright in your own work, and your name stays in the project's history.
+
+4. Other people's work in Rustle
+
+   Some parts belong to others and keep their own licences, listed in
+   THIRD-PARTY-NOTICES.md. This licence does not take away any right those licences give.
+
+   Rustle 0.8.1 and earlier were published under the MIT License. Copies of those versions
+   stay under the MIT License; this licence applies from version 0.8.2.
+
+5. No warranty
+
+   Rustle is provided "as is", without warranty of any kind. Lamng Ngo is not liable for
+   any damage or data loss that comes from using it.
+
+6. Ending
+
+   If you break this licence, your permission to use Rustle ends at once.
+
+For any use not covered here, ask: https://github.com/Towfienes/Rustle/issues

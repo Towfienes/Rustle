@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Disk: what fills a drive, as blocks. Each folder is one solid block; click to step inside,
 //! ‹ › (or the mouse's back/forward buttons, Backspace, a click on empty space) to come back.
@@ -65,6 +65,24 @@ struct Confirm {
     items: Vec<(String, u64)>,
     /// "Delete permanently" was chosen already: only the hold button and Cancel.
     forever_only: bool,
+    /// Said above the buttons, like "This is in OneDrive: ...".
+    warn: Option<String>,
+}
+
+/// Picked items that live in a synced folder: deleting them deletes the cloud copy too.
+fn synced_note(items: &[(String, u64)]) -> Option<String> {
+    let (path, cloud) = items
+        .iter()
+        .find_map(|(p, _)| crate::engine::clean::synced(p).map(|c| (p, c)))?;
+    let name = path.rsplit('\\').next().unwrap_or(path);
+    let what = if items.len() == 1 {
+        format!("“{name}” is")
+    } else {
+        format!("Some of these, like “{name}”, are")
+    };
+    Some(format!(
+        "{what} in {cloud}: deleting here also deletes it from {cloud} and your other devices."
+    ))
 }
 
 /// A finished scan from the worker thread.
@@ -429,22 +447,28 @@ impl DiskState {
         }
         // nothing catches a mistake on a stick: always the hold, whatever Settings says
         if self.no_bin() {
-            self.confirm = Some(Confirm {
-                items,
-                forever_only: true,
-            });
+            self.ask(items, true);
+            return;
+        }
+        // a synced folder: always say so first, whatever Settings says
+        if synced_note(&items).is_some() {
+            self.ask(items, how == How::Forever);
             return;
         }
         match how {
             How::RecycleBin => self.delete(ctx, items, How::RecycleBin),
             How::Forever if mode == DiskDelete::Forever => self.delete(ctx, items, How::Forever),
-            How::Forever => {
-                self.confirm = Some(Confirm {
-                    items,
-                    forever_only: true,
-                });
-            }
+            How::Forever => self.ask(items, true),
         }
+    }
+
+    fn ask(&mut self, items: Vec<(String, u64)>, forever_only: bool) {
+        let warn = synced_note(&items);
+        self.confirm = Some(Confirm {
+            items,
+            forever_only,
+            warn,
+        });
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -468,7 +492,7 @@ impl DiskState {
             );
             if o.skipped > 0 {
                 n.push_str(&format!(
-                    " · {} left alone (in use, protected or a repo with changes)",
+                    " · {} left alone or only partly deleted (in use, protected, only in the cloud, or a repo with changes)",
                     o.skipped
                 ));
             }
@@ -1772,12 +1796,8 @@ fn selection_card(ui: &mut Ui, app: &mut App) {
                     .map(|(p, b)| (p.clone(), *b))
                     .collect();
                 match mode {
-                    DiskDelete::Ask => {
-                        app.disk.confirm = Some(Confirm {
-                            items,
-                            forever_only: no_bin,
-                        });
-                    }
+                    DiskDelete::Ask => app.disk.ask(items, no_bin),
+                    _ if synced_note(&items).is_some() => app.disk.ask(items, false),
                     DiskDelete::RecycleBin => app.disk.delete(&ctx, items, How::RecycleBin),
                     DiskDelete::Forever => app.disk.delete(&ctx, items, How::Forever),
                 }
@@ -1811,6 +1831,7 @@ fn confirm_modal(ctx: &egui::Context, app: &mut App) {
     let n = c.items.len();
     let bytes: u64 = c.items.iter().map(|x| x.1).sum();
     let forever_only = c.forever_only;
+    let warn = c.warn.clone();
     let first = c
         .items
         .first()
@@ -1836,6 +1857,10 @@ fn confirm_modal(ctx: &egui::Context, app: &mut App) {
         } else {
             "The Recycle Bin keeps them until you empty it. Deleting for good frees the space now and cannot be undone."
         }));
+        if let Some(w) = &warn {
+            ui.add_space(6.0);
+            ui.label(RichText::new(w).color(WARN));
+        }
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             if !forever_only && button(ui, "Move to Recycle Bin", Tone::Primary, true).clicked() {

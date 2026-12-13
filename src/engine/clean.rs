@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! What Clean may delete, decided without touching the disk. Every path is checked here
 //! again right before anything is removed; the tests below are the hard rules.
@@ -249,6 +249,25 @@ pub fn bin_takes(bytes: u64, limit: Option<BinLimit>) -> bool {
     }
 }
 
+/// The cloud service a path is synced with, by the folders those apps make: deleting there
+/// deletes it from the cloud and the user's other devices too.
+pub fn synced(path: &str) -> Option<&'static str> {
+    path.split(['\\', '/']).find_map(|c| {
+        let c = c.to_ascii_lowercase();
+        if c == "onedrive" || c.starts_with("onedrive - ") {
+            Some("OneDrive")
+        } else if c == "dropbox" || c.starts_with("dropbox (") {
+            Some("Dropbox")
+        } else if c == "google drive" || c == "my drive" {
+            Some("Google Drive")
+        } else if c == "iclouddrive" || c == "icloud drive" {
+            Some("iCloud Drive")
+        } else {
+            None
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +299,23 @@ mod tests {
             max_mb: None,
         });
         assert!(bin_takes(u64::MAX, no_max));
+    }
+
+    #[test]
+    fn knows_synced_folders() {
+        assert_eq!(
+            synced(r"C:\Users\lam\OneDrive\Pictures\a.jpg"),
+            Some("OneDrive")
+        );
+        assert_eq!(
+            synced(r"C:\Users\lam\OneDrive - Contoso\x"),
+            Some("OneDrive")
+        );
+        assert_eq!(synced(r"D:\Dropbox (Personal)\x"), Some("Dropbox"));
+        assert_eq!(synced(r"G:\My Drive\notes"), Some("Google Drive"));
+        assert_eq!(synced(r"C:\Users\lam\iCloudDrive"), Some("iCloud Drive"));
+        assert_eq!(synced(r"C:\Users\lam\Downloads\onedrive-setup.exe"), None);
+        assert_eq!(synced(r"D:\Games\Old"), None);
     }
 
     fn places() -> Places {

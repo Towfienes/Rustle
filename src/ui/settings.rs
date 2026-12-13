@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 use super::theme::*;
 use super::{App, Page};
@@ -347,7 +347,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
     ui.add_space(12.0);
 
-    // who made it and under which license: the credit the MIT notice keeps with every copy
+    // who made it and under which license
     card(ui, |ui| {
         use crate::engine::install::{LICENSE_URL, REPO_URL};
         title(ui, "About");
@@ -360,8 +360,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             .family(semibold()),
         );
         ui.label(dim(
-            "Copyright (C) 2026 Lamng Ngo. Free and open source under the MIT License: anyone may \
-             use, change and share it, keeping this notice. It comes with no warranty.",
+            "Copyright (C) 2026 Lamng Ngo. All rights reserved. Free to use; the source is public \
+             to read, not to copy into other projects. It comes with no warranty.",
         ));
         ui.add_space(8.0);
         ui.horizontal(|ui| {

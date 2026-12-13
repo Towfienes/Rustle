@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Rustle's background process: tray icon, a tick every few seconds, game mode on and off,
 //! and two named events from the window (stop, and "a command is waiting").

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Find what Clean can offer, and delete what the user picked. Every single path is checked
 //! with `engine::clean::allowed` right before it is removed, and written to deletions.log.
@@ -125,6 +125,49 @@ fn mtime(m: &std::fs::Metadata) -> u64 {
 }
 
 const REPARSE_POINT: u32 = 0x400;
+
+/// Only a placeholder of a file kept in the cloud: deleting it deletes the cloud copy.
+fn cloud_only(attrs: u32) -> bool {
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x40000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+    attrs & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+/// Why a picked file or folder must stay, from what is inside it: a git repo with changes not
+/// committed (anywhere below, not only at the top), or a file that lives only in the cloud.
+/// Never walks through a link.
+fn inside_refusal(path: &Path) -> Option<&'static str> {
+    use std::os::windows::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if cloud_only(m.file_attributes()) {
+        return Some("cloud");
+    }
+    if !m.is_dir() || is_link(&m) {
+        return None;
+    }
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        if d.join(".git").exists() && git_dirty(&d) {
+            return Some("repo");
+        }
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            if cloud_only(m.file_attributes()) {
+                return Some("cloud");
+            }
+            let name = e.file_name();
+            let skip = name == ".git" || name == "node_modules";
+            if m.is_dir() && !is_link(&m) && !skip {
+                stack.push(e.path());
+            }
+        }
+    }
+    None
+}
 
 fn is_link(m: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -620,19 +663,27 @@ fn rotate_if_big(path: &Path, limit: u64) {
     }
 }
 
-/// Each drive's Recycle Bin limit, read once per clean-up.
+/// Each drive's Recycle Bin limit, read once per clean-up, and what this clean-up already put
+/// there: when the bin fills up Windows empties its oldest items for good, and those could be
+/// what this same delete moved there a moment ago.
 #[derive(Default)]
-struct Bins(std::collections::HashMap<PathBuf, Option<clean::BinLimit>>);
+struct Bins(std::collections::HashMap<PathBuf, (Option<clean::BinLimit>, u64)>);
 
 impl Bins {
     fn takes(&mut self, path: &Path, bytes: u64) -> bool {
-        let limit = volume_root(path).and_then(|root| {
-            *self
-                .0
-                .entry(root.clone())
-                .or_insert_with(|| bin_limit(&root))
-        });
-        clean::bin_takes(bytes, limit)
+        let Some(root) = volume_root(path) else {
+            return clean::bin_takes(bytes, None);
+        };
+        let (limit, used) = self
+            .0
+            .entry(root.clone())
+            .or_insert_with(|| (bin_limit(&root), 0));
+        let total = used.saturating_add(bytes);
+        let ok = clean::bin_takes(total, *limit);
+        if ok {
+            *used = total;
+        }
+        ok
     }
 }
 
@@ -692,23 +743,84 @@ fn to_recycle_bin(path: &Path) -> bool {
     unsafe { SHFileOperationW(&mut op) == 0 && op.aborted == 0 }
 }
 
-fn remove(path: &Path, how: How) -> bool {
+/// What one delete really removed. `all` is false when something stayed (in use, say).
+#[derive(Debug, Default, PartialEq)]
+struct Removed {
+    bytes: u64,
+    files: u64,
+    all: bool,
+}
+
+fn remove(path: &Path, how: How, bytes: u64, files: u64) -> Removed {
     match how {
-        How::RecycleBin => to_recycle_bin(path),
-        How::Forever => {
-            // a link or junction is removed itself, never what it points at
-            let Ok(m) = std::fs::symlink_metadata(path) else {
-                return false;
-            };
-            if m.is_dir() && !is_link(&m) {
-                std::fs::remove_dir_all(path).is_ok()
-            } else if m.is_dir() {
-                std::fs::remove_dir(path).is_ok()
-            } else {
-                std::fs::remove_file(path).is_ok()
+        How::RecycleBin if to_recycle_bin(path) => Removed {
+            bytes,
+            files,
+            all: true,
+        },
+        How::RecycleBin => Removed::default(),
+        How::Forever => remove_tree(path),
+    }
+}
+
+/// Delete for good, file by file: a file that is in use stays and the rest still goes, and
+/// what went is counted. Read-only files are deleted too. A link or junction is removed
+/// itself, never what it points at.
+fn remove_tree(path: &Path) -> Removed {
+    let Ok(m) = std::fs::symlink_metadata(path) else {
+        return Removed::default();
+    };
+    let writable = |p: &Path, m: &std::fs::Metadata| {
+        if m.permissions().readonly() {
+            let mut perm = m.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perm.set_readonly(false);
+            let _ = std::fs::set_permissions(p, perm);
+        }
+    };
+    // a link or junction says it is not a folder: remove it the way it was made
+    if is_link(&m) {
+        use std::os::windows::fs::MetadataExt;
+        const DIRECTORY: u32 = 0x10;
+        let ok = if m.file_attributes() & DIRECTORY != 0 {
+            std::fs::remove_dir(path).is_ok()
+        } else {
+            std::fs::remove_file(path).is_ok()
+        };
+        return Removed {
+            all: ok,
+            ..Removed::default()
+        };
+    }
+    if !m.is_dir() {
+        writable(path, &m);
+        let ok = std::fs::remove_file(path).is_ok();
+        return Removed {
+            bytes: if ok { m.len() } else { 0 },
+            files: u64::from(ok),
+            all: ok,
+        };
+    }
+    let mut r = Removed {
+        all: true,
+        ..Removed::default()
+    };
+    match std::fs::read_dir(path) {
+        Ok(rd) => {
+            for e in rd.flatten() {
+                let x = remove_tree(&e.path());
+                r.bytes += x.bytes;
+                r.files += x.files;
+                r.all &= x.all;
             }
         }
+        Err(_) => r.all = false,
     }
+    if r.all {
+        writable(path, &m);
+        r.all = std::fs::remove_dir(path).is_ok();
+    }
+    r
 }
 
 /// Clean one target. Paths that fail the rules or are in use are skipped and counted.
@@ -752,12 +864,14 @@ pub fn clean_with(t: &Target, how: How, step: &mut dyn FnMut(u64)) -> Outcome {
             o.skipped += 1;
         } else if how == How::RecycleBin && !bins.takes(&path, bytes) {
             o.too_big += 1;
-        } else if remove(&path, how) {
-            log(how, &path, bytes);
-            o.bytes += bytes;
-            o.items += files;
         } else {
-            o.skipped += 1;
+            let r = remove(&path, how, bytes, files);
+            if r.files > 0 || r.all {
+                log(how, &path, r.bytes);
+            }
+            o.bytes += r.bytes;
+            o.items += r.files;
+            o.skipped += u64::from(!r.all);
         }
         step(bytes);
     }
@@ -765,8 +879,8 @@ pub fn clean_with(t: &Target, how: How, step: &mut dyn FnMut(u64)) -> Outcome {
 }
 
 /// Delete what the user ticked on the Disk map. Each path is checked against
-/// `engine::clean::disk_refusal` again right here, a whole git repo with changes not committed
-/// is left alone, and every deletion is logged. `step` gets the bytes handled after each one.
+/// `engine::clean::disk_refusal` again right here, anything holding a git repo with changes not
+/// committed or a cloud-only file is left alone, and every deletion is logged. `step` gets the bytes handled after each one.
 pub fn delete_picked(paths: &[(PathBuf, u64)], how: How, step: &mut dyn FnMut(u64)) -> Outcome {
     delete_picked_in(paths, how, step, &disk_places())
 }
@@ -782,15 +896,19 @@ fn delete_picked_in(
     let mut bins = Bins::default();
     for (path, bytes) in paths {
         let refused = real(path).is_none_or(|p| clean::disk_refusal(&p, places).is_some())
-            || (path.join(".git").exists() && git_dirty(path));
-        if !refused && how == How::RecycleBin && !bins.takes(path, *bytes) {
-            o.too_big += 1;
-        } else if !refused && remove(path, how) {
-            log(how, path, *bytes);
-            o.bytes += bytes;
-            o.items += 1;
-        } else {
+            || inside_refusal(path).is_some();
+        if refused {
             o.skipped += 1;
+        } else if how == How::RecycleBin && !bins.takes(path, *bytes) {
+            o.too_big += 1;
+        } else {
+            let r = remove(path, how, *bytes, 1);
+            if r.files > 0 || r.all {
+                log(how, path, r.bytes);
+            }
+            o.bytes += r.bytes;
+            o.items += u64::from(r.all);
+            o.skipped += u64::from(!r.all);
         }
         step(*bytes);
     }
@@ -938,6 +1056,118 @@ mod tests {
                 p.display()
             );
         }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rustle-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn deletes_file_by_file_and_counts_what_went() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = scratch("tree");
+        let dir = base.join("pick");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.bin"), vec![1u8; 100]).unwrap();
+        std::fs::write(dir.join(r"sub\b.bin"), vec![1u8; 50]).unwrap();
+        let ro = dir.join("readonly.txt");
+        std::fs::write(&ro, vec![1u8; 10]).unwrap();
+        let mut p = std::fs::metadata(&ro).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&ro, p).unwrap();
+        // a junction to a folder outside: removed itself, its target untouched
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"mine").unwrap();
+        let ok = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(dir.join("link"))
+            .arg(&outside)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(ok, "mklink /J");
+        // a file in use: it stays, the rest still goes
+        let locked = dir.join(r"sub\locked.bin");
+        std::fs::write(&locked, vec![1u8; 7]).unwrap();
+        let hold = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked)
+            .unwrap();
+        let r = remove_tree(&dir);
+        assert_eq!((r.bytes, r.files, r.all), (160, 3, false));
+        assert!(locked.exists() && !dir.join("a.bin").exists() && !ro.exists());
+        assert!(
+            outside.join("keep.txt").exists(),
+            "never through a junction"
+        );
+        drop(hold);
+        let r = remove_tree(&dir);
+        assert_eq!((r.bytes, r.files, r.all), (7, 1, true));
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_recycle_bin_counts_the_whole_delete() {
+        let mut bins = Bins::default();
+        let root = std::env::temp_dir();
+        let vol = volume_root(&root).unwrap();
+        let limit = Some(clean::BinLimit {
+            off: false,
+            max_mb: Some(1),
+        });
+        bins.0.insert(vol, (limit, 0));
+        assert!(bins.takes(&root, 600 * 1024));
+        assert!(
+            !bins.takes(&root, 600 * 1024),
+            "both fit alone, not together: Windows would empty the first for good"
+        );
+        assert!(bins.takes(&root, 400 * 1024));
+    }
+
+    #[test]
+    fn knows_cloud_only_files() {
+        assert!(cloud_only(0x40_0000) && cloud_only(0x1000) && cloud_only(0x40000));
+        assert!(!cloud_only(0x20) && !cloud_only(0x10));
+    }
+
+    #[test]
+    fn disk_delete_keeps_a_folder_holding_a_repo_with_changes() {
+        let base = scratch("repo");
+        let repo = base.join(r"Projects\app");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !git(&["init", "-q"]) {
+            eprintln!("no git here: skipped");
+            return;
+        }
+        std::fs::write(repo.join("main.rs"), b"fn main() {}").unwrap();
+        let projects = base.join("Projects");
+        assert_eq!(inside_refusal(&projects), Some("repo"));
+        let places = clean::Places {
+            profile: real(&base.join("me")).unwrap_or(base.join("me")),
+            ..Default::default()
+        };
+        let o = delete_picked_in(
+            &[(projects.clone(), 12)],
+            How::Forever,
+            &mut |_| {},
+            &places,
+        );
+        assert_eq!((o.items, o.skipped), (0, 1));
+        assert!(repo.join("main.rs").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

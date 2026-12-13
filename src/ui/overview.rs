@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Overview: live CPU, memory and GPU, the process table that replaces Task Manager,
 //! and a side column with what is resting, the drives and this week.

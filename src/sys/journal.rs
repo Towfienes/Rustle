@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! The NTFS change journal: which folders changed since a scan, so a refresh reads only those.
 //! Read-only. Windows keeps the journal by itself; a drive without one is scanned in full.

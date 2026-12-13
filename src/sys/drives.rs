@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! The drives this PC has right now: built in, external, USB sticks and memory cards.
 //! Network and CD drives are left out. A sleeping hard disk takes seconds to answer, so the
