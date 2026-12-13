@@ -1903,6 +1903,73 @@ fn confirm_modal(ctx: &egui::Context, app: &mut App) {
 mod tests {
     use super::first_crumb;
 
+    /// A drive that comes and goes, made with `subst` (no admin, no USB needed). Writes scans to
+    /// %APPDATA%\Rustle, so run it alone with APPDATA pointed at a scratch folder:
+    /// `APPDATA=<scratch> cargo test --release drive_that_goes_away -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn drive_that_goes_away() {
+        use super::*;
+        let data = crate::config::data_dir();
+        assert!(
+            !data.starts_with(std::env::var("USERPROFILE").unwrap() + r"\AppData\Roaming"),
+            "point APPDATA at a scratch folder"
+        );
+        let subst = |args: &[&str]| {
+            std::process::Command::new("subst")
+                .args(args)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let letter = "R:";
+        let _ = subst(&[letter, "/d"]);
+        let find = || drives::list().into_iter().find(|d| d.root == letter);
+
+        // 1. a small drive with no journal of its own: read whole, saved under its letter
+        let small = std::env::temp_dir().join(format!("rustle-stick-{}", std::process::id()));
+        std::fs::create_dir_all(small.join("Photos")).unwrap();
+        std::fs::write(small.join(r"Photos\a.jpg"), vec![1u8; 4096]).unwrap();
+        assert!(subst(&[letter, small.to_str().unwrap()]));
+        let d = find().expect("R: is listed");
+        println!("listed: {} kind {:?} fs {}", d.title(), d.kind, d.fs);
+        assert!(
+            journal::position(&d.root).is_none(),
+            "no journal through subst"
+        );
+        let p = Progress::default();
+        let fake = Some((Arc::new(Dir::default()), disk::JournalPos { id: 1, usn: 1 }));
+        let s = read_drive(d.clone(), fake, &p).expect("read");
+        assert!(
+            p.full.load(Ordering::Relaxed),
+            "no journal: the whole drive is read"
+        );
+        assert_eq!(s.snap.root.size, 4096);
+        assert!(cache_file(&d).exists(), "saved");
+        let _ = std::fs::remove_file(cache_file(&d));
+        assert!(subst(&[letter, "/d"]));
+
+        // 2. pulled out halfway through a read: nothing is saved, the map says so
+        let big = std::env::var("WINDIR").unwrap();
+        assert!(subst(&[letter, &big]));
+        let d = find().expect("R: again");
+        let p = Arc::new(Progress::default());
+        let (pp, dd) = (p.clone(), d.clone());
+        let t = std::thread::spawn(move || read_drive(dd, None, &pp));
+        while p.files.load(Ordering::Relaxed) < 2000 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(subst(&[letter, "/d"]), "unplug");
+        let out = t.join().unwrap();
+        println!(
+            "files read before unplug: {}",
+            p.files.load(Ordering::Relaxed)
+        );
+        assert!(out.is_none(), "a drive that went away gives no map");
+        assert!(!cache_file(&d).exists(), "and nothing is saved");
+        assert!(find().is_none(), "and it is gone from the list");
+        let _ = std::fs::remove_dir_all(&small);
+    }
+
     #[test]
     fn breadcrumb_is_cut_from_the_left() {
         let widths = [50.0, 20.0, 40.0, 60.0, 45.0];

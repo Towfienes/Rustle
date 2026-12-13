@@ -3,7 +3,7 @@
 Rustle is in **beta**: it has been used daily on one Windows 11 PC. Reports from other PCs are
 welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/choose).
 
-## 0.8.2 (unreleased)
+## 0.8.2 (2026-12-13)
 
 - **Disk keeps up with your drive.** Once a built-in or external NTFS drive has been read, Rustle
   asks Windows what changed and reads only that: under a second here, where a full read of 2.4
