@@ -3,6 +3,35 @@
 Rustle is in **beta**: it has been used daily on one Windows 11 PC. Reports from other PCs are
 welcome; see [Report a problem](https://github.com/Towfienes/Rustle/issues/new/choose).
 
+## 0.8.2 (2026-12-13)
+
+- **Disk keeps up with your drive.** Once a built-in or external NTFS drive has been read, Rustle
+  asks Windows what changed and reads only that: under a second here, where a full read of 2.4
+  million files took 26 to 39. A drive that was resized is read again by itself, the free space is
+  always the current one, and a map that is out of date is dimmed and says so.
+- **Every drive, and USB.** With more than one drive, Disk opens on "This PC": each drive with what
+  it is and how full. USB drives and memory cards show up when plugged in, are only read when you
+  open them, and unplugging one halfway no longer leaves an empty map behind. Two USB drives that
+  take the same letter are never mixed up.
+- **Biggest files.** A new view lists the 100 biggest files where you are, without opening folder
+  after folder. Double-click shows one in File Explorer.
+- **What grew.** The side panel names the folders that grew most since an earlier scan.
+- **Safer deleting on other drives.** Windows and program folders on D: and other drives, and the
+  folders of installed apps anywhere, can no longer be deleted from Disk. USB sticks and memory
+  cards have no Recycle Bin, so Disk says so and always asks you to hold the button.
+- **Deleting is harder to get wrong.** Disk leaves a folder alone when a git repo with changes not
+  committed sits anywhere inside it (not only at its top), or when it holds files that live only in
+  the cloud. Deleting from OneDrive, Dropbox or Google Drive always asks first and says it goes from
+  the cloud too. The Recycle Bin now counts a whole delete: Windows would empty the first items for
+  good to make room for the last. Deleting for good goes file by file, so one file in use no longer
+  stops the rest, read-only files go too, and what really went is counted and logged.
+- Clean now says when something was too big for the Recycle Bin and was kept.
+- **New license.** From 0.8.2 Rustle is source available under the Rustle License: free to use and
+  to read, but its code may not be copied into other projects, by hand or with AI. 0.8.1 and earlier
+  stay MIT.
+- "Small items" opens when clicked, folders keep their colour between scans, and Windows' own files
+  have plain names: Recycle Bin, Virtual memory, Hibernation.
+
 ## 0.8.1 (2026-12-12)
 
 - **No more spinning pointer while an agent sleeps.** Rustle checks a sleeping agent's terminal with

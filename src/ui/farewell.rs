@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! The farewell window: what someone sees after choosing Uninstall on Rustle in Windows'
 //! "Installed apps". A quiet goodbye, a line of what Rustle did for them (measured history),

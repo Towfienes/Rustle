@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 // Packs the logo PNGs (assets/logo/png, rendered by assets/logo/render.ps1) into a multi-size
 // .ico and embeds it, with the manifest and version info, into Rustle.exe. Windows reads PNG
@@ -54,7 +54,7 @@ fn main() {
         res.set("CompanyName", "Lamng");
         res.set(
             "LegalCopyright",
-            "Copyright (C) 2026 Lamng Ngo. MIT License.",
+            "Copyright (C) 2026 Lamng Ngo. All rights reserved.",
         );
         res.compile().expect("embedding Windows resources");
     }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! What the window shows live: processes grouped by app, CPU, RAM and GPU. Sampled on its
 //! own thread while the window is open; closing the window ends the thread. In front it

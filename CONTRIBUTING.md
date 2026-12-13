@@ -38,12 +38,15 @@ Read [AGENTS.md](AGENTS.md) before touching the engine. The short version:
 
 ## License of your contribution
 
-Rustle is under the [MIT License](LICENSE), Copyright (C) 2026 Lamng Ngo. By sending a pull
-request you agree that your contribution is licensed under the same MIT License, and that you
-have the right to submit it. Your commits keep your name in the project's history.
+Contributions are welcome, from collaborators working in this repository and from anyone through
+a fork and a pull request (LICENSE section 1).
+
+Rustle is under the [Rustle License](LICENSE), Copyright (C) 2026 Lamng Ngo. By sending a pull
+request you confirm you have the right to submit it, and you give Lamng Ngo a permanent licence to
+use, change and relicense it as part of Rustle (section 3 of the license). You keep the copyright
+in your own work, and your commits keep your name in the project's history.
 
 ## Name and logo
 
-The MIT License covers the code, not the **Rustle** name or the logo. If you publish a fork or a
-modified build, give it a different name and icon so people do not mistake it for the official
-Rustle. Linking to Rustle, or saying your project is based on it, is welcome.
+A fork on GitHub is for sending changes back. Publishing your own build, or using the **Rustle**
+name or logo for another program, needs written permission. Linking to Rustle is welcome.

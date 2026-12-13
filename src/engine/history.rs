@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! What Rustle did, kept across restores, restarts and crashes: the most memory it held
 //! back from idle apps at once, rests, trims and game sessions. Never a running sum of

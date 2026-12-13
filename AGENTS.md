@@ -91,6 +91,15 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   (`ollama ps` / `ollama stop`, no network code; measured 1.7 GB of VRAM back in 70 ms). Every switch writes
   `boost.json` step by step and the window's card (`ui/boost.rs`) follows it.
 - Config has a `version`; `Config::upgrade` moves old saved configs forward once, keeping edits.
+- Disk (0.8.2, agreed with the user): drives come from `sys::drives::Watch` (every 2 s on a worker;
+  the UI thread never asks a drive itself). One drive opens by itself, more start on "This PC"
+  (`ui/drives.rs`). Fixed, external, USB and cards; no network or CD. USB is only read when opened.
+  NTFS refreshes from the USN journal (`sys/journal.rs`, `scan::refresh`: 0.1-0.5 s against a 26-39 s
+  full read); no journal, a reset one or "Scan again" reads everything. Saved scans are keyed by letter
+  and volume serial; a cancelled or unplugged scan is never saved. Off the Windows drive
+  `disk_refusal` also guards Windows, Program Files, ProgramData, Users and installed apps' folders
+  (`Places::apps`); sticks (`Places::sticks`) only Windows' hidden ones, and deleting there always
+  needs the hold.
 - Disk can delete ticked blocks (Recycle Bin or for good; "don't ask again" lives in Settings).
   Every path is resolved to its long name and checked against the blocklist again right before
   deleting: 8.3 names like `TOWFIE~1` once slipped past the AppData rule.
@@ -134,8 +143,13 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   list made every Java app a game, so config v4 renames it. PrismLauncher runs plain javaw.exe.
 - Optimize RAM never trims VMs or Android emulators (`engine::ram::is_vm_host`: qemu-system-*, vmmem,
   VirtualBox, VMware, BlueStacks, LDPlayer, Nox, MEmu): trimming a guest OS makes it page for minutes.
-- License: MIT (the user chose it over GPL: anyone may take and share the code). Every .rs file starts
-  with the SPDX line and "Copyright (C) 2026 Lamng Ngo"; keep it on new files. Settings > About shows it.
+- License: "Rustle License", source available, all rights reserved, from 0.8.2 (user, 2026-12-13:
+  friends may contribute, nobody may take the code into their own project, by hand or with AI).
+  0.8.1 and earlier stay MIT. bminhnemhoi and yuutosolonely agreed to relicense their earlier
+  contributions (told the user, 2026-12-13). Contributions grant Lamng a relicensable licence (LICENSE section 3).
+  Third-party MIT notices (WinUtil, Win11Debloat) live in THIRD-PARTY-NOTICES.md. Every .rs file
+  starts with `// SPDX-License-Identifier: LicenseRef-Rustle` and "Copyright (C) 2026 Lamng Ngo";
+  keep it on new files. Settings > About shows it.
 - Tests must not write to the user's data folder (`sys::clean::log` goes to temp under `cfg(test)`).
 - Network: only the update check (once a day, `check_updates`, GitHub Releases API) and the download
   the user clicks, both through System32 `curl.exe` (`sys/update.rs`); no HTTP code, no telemetry.
