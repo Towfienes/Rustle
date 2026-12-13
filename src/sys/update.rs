@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! The network side of updates, through Windows' own curl.exe (no HTTP code in Rustle):
 //! ask GitHub for the latest release, and when the user clicks Update, download it, check

@@ -13,7 +13,7 @@ you left open, and turns into a game mode by itself the moment a game starts.</p
   <a href="https://github.com/Towfienes/Rustle/releases/latest"><img src="https://img.shields.io/github/v/release/Towfienes/Rustle?color=e58a60&label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1c1a1e" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/written%20in-Rust-1c1a1e" alt="Written in Rust">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1c1a1e" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-source%20available-1c1a1e" alt="Source available"></a>
   <img src="https://img.shields.io/badge/status-beta-ebba6a" alt="Beta">
 </p>
 
@@ -195,7 +195,9 @@ src/
     system.rs      elevation, tasks, services, power plans, drives
     browsers.rs    tab sleep through browser policies, with backup
     gpu.rs         GPU load from performance counters (window only)
-    scan.rs        parallel disk scan
+    scan.rs        parallel disk scan, and reading only what changed
+    journal.rs     the NTFS change journal
+    drives.rs      drives in this PC, USB included
     clean.rs       finding and deleting clean-up items
     installed.rs   installed apps and their own uninstallers
     install.rs     installing Rustle, Installed apps entry, self-removal
@@ -216,7 +218,8 @@ Everything Rustle writes lives in `%APPDATA%\Rustle\`:
 - `commands\`: requests from the window, picked up by the watcher at once
 - `boost.json`: the steps of the last game mode switch, for the card
 - `debloat-backup.json`: every debloat change with its previous value
-- `disk-C.bin`: the last disk scan, so Disk opens at once
+- `disk-<letter>-<serial>.bin`: the last scan of each drive, so Disk opens at once; `.prev` is an
+  older one, to say what grew
 - `deletions.log`: everything Clean or Disk deleted
 
 ## Uninstall
@@ -258,13 +261,16 @@ network code and no telemetry.
 
 ## License
 
-[MIT](LICENSE), Copyright (C) 2026 Lamng Ngo. Use it, change it, share it, build on it. The one
-thing the license asks is that copies keep the copyright notice. Inter is © The Inter Project Authors, under the SIL Open Font License
-(`assets/fonts/Inter-LICENSE.txt`). The Debloat presets follow the tweak lists of
-[WinUtil](https://github.com/ChrisTitusTech/winutil) by Chris Titus Tech (MIT). Made by **Lamng**.
+[Rustle License](LICENSE), Copyright (C) 2026 Lamng Ngo. All rights reserved. Rustle is free to
+use, and its source is public so you can see what it does on your PC. You may read it and send
+changes back as pull requests, but not copy it into another project, by hand or with AI, nor
+publish your own builds or use the Rustle name and logo. Learning from it and writing your own
+program your own way is fine. Versions up to 0.8.1 were MIT and stay MIT.
 
-The **Rustle** name and logo are not covered by the MIT License. A fork or modified build
-must use a different name and icon; saying it is based on Rustle is welcome.
+Inter is © The Inter Project Authors (SIL Open Font License). The Debloat presets follow the tweak
+lists of [WinUtil](https://github.com/ChrisTitusTech/winutil) and
+[Win11Debloat](https://github.com/Raphire/Win11Debloat) (MIT); see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Made by **Lamng**.
 
 ## Contributing
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! First run: "Tune this PC". Resting, game mode and the RAM-fitted level are already on;
 //! this page offers, ticked, what changes Windows itself: the Recommended Debloat preset

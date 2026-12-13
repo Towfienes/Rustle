@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Squarified treemap (Bruls, Huizing, van Wijk): every block's area matches its share and
 //! blocks stay as square as possible. Pure, so Memory now and Disk later share it.

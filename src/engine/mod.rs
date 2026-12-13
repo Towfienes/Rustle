@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Rest and game-mode logic. `units`, `brain`, `games` and `history` are pure and
 //! unit-tested; `session` applies their decisions to the system.

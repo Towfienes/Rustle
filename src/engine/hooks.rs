@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! What Claude Code itself says about a session, through its hooks, instead of guessing from
 //! CPU. An agent waiting on a timer (`/loop`), a background task or a subagent uses almost no

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Installing and removing Rustle, the parts that are only decisions: where it lives, what
 //! Windows' "Installed apps" list is told about it, the goodbye line, and the command that

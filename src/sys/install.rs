@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Rustle installs itself on first run: it copies its exe to %LOCALAPPDATA%\Programs\Rustle,
 //! adds a Start menu shortcut and an entry in Windows' "Installed apps" list (HKCU, no admin).

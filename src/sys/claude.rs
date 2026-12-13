@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Claude Code's hooks: Rustle's entries in ~/.claude/settings.json (only when the user
 //! switches them on, backed up first, only Rustle's own entries ever touched) and the

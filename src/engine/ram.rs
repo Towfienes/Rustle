@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Rustle
 // Copyright (C) 2026 Lamng Ngo. Part of Rustle: https://github.com/Towfienes/Rustle
 //! Pure rules for handing memory back: how much a resting app may keep in RAM, and the words
 //! for what a Rest or Trim did, so every click gets a measured answer.
