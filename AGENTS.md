@@ -145,7 +145,8 @@ egui is 0.38: `App::ui(&mut self, ui, frame)`; check Context7 or the crate sourc
   VirtualBox, VMware, BlueStacks, LDPlayer, Nox, MEmu): trimming a guest OS makes it page for minutes.
 - License: "Rustle License", source available, all rights reserved, from 0.8.2 (user, 2026-12-13:
   friends may contribute, nobody may take the code into their own project, by hand or with AI).
-  0.8.1 and earlier stay MIT. Contributions grant Lamng a relicensable licence (LICENSE section 3).
+  0.8.1 and earlier stay MIT. bminhnemhoi and yuutosolonely agreed to relicense their earlier
+  contributions (told the user, 2026-12-13). Contributions grant Lamng a relicensable licence (LICENSE section 3).
   Third-party MIT notices (WinUtil, Win11Debloat) live in THIRD-PARTY-NOTICES.md. Every .rs file
   starts with `// SPDX-License-Identifier: LicenseRef-Rustle` and "Copyright (C) 2026 Lamng Ngo";
   keep it on new files. Settings > About shows it.
