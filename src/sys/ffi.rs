@@ -210,6 +210,12 @@ pub struct POINT {
 }
 
 #[repr(C)]
+pub struct LASTINPUTINFO {
+    pub size: u32,
+    pub time: u32,
+}
+
+#[repr(C)]
 pub struct MSG {
     pub hwnd: HWND,
     pub message: u32,
@@ -558,6 +564,7 @@ unsafe extern "system" {
     ) -> i32;
     pub fn DestroyMenu(menu: HMENU) -> BOOL;
     pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+    pub fn GetLastInputInfo(info: *mut LASTINPUTINFO) -> BOOL;
     pub fn GetForegroundWindow() -> HWND;
     pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
     pub fn EnumWindows(cb: unsafe extern "system" fn(HWND, LPARAM) -> BOOL, l: LPARAM) -> BOOL;

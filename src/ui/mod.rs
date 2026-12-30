@@ -29,6 +29,7 @@ use eframe::egui::{
     pos2, vec2,
 };
 use monitor::Snapshot;
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use theme::*;
@@ -68,7 +69,7 @@ pub struct App {
     ),
     page: Page,
     cfg: Config,
-    status: Option<Status>,
+    status: Option<Rc<Status>>,
     /// The game mode card while it plays, and the mode it last saw (None before the first look).
     boost: Option<boost::Boost>,
     /// last boost.json switch shown, and when the file was last read (egui time)
@@ -87,7 +88,7 @@ pub struct App {
     awaiting: Vec<(String, u64)>,
     awaiting_since: Option<Instant>,
     history: History,
-    live: Option<Snapshot>,
+    live: Option<Rc<Snapshot>>,
     toast: Option<(String, Instant)>,
     logo: Option<TextureHandle>,
     tx: Sender<Msg>,
@@ -230,7 +231,7 @@ impl App {
                 _ => Page::Overview,
             },
             cfg,
-            status: Status::load(),
+            status: Status::load().map(Rc::new),
             boost: None,
             // a switch already over when the window opens is not replayed
             boost_seen: crate::engine::status::BoostReport::load().map_or(0, |r| r.id),
@@ -277,7 +278,7 @@ impl App {
         }
     }
 
-    pub fn live_status(&self) -> Option<&Status> {
+    pub fn live_status(&self) -> Option<&Rc<Status>> {
         self.status.as_ref().filter(|s| s.is_live())
     }
 
@@ -356,7 +357,11 @@ impl App {
 
     fn overlay_pending(&mut self) {
         if let Some(st) = self.status.as_mut() {
-            overlay(st, &mut self.pending_mode, &mut self.pending_phase);
+            overlay(
+                Rc::make_mut(st),
+                &mut self.pending_mode,
+                &mut self.pending_phase,
+            );
         } else {
             self.pending_mode = None;
             self.pending_phase.clear();
@@ -419,7 +424,7 @@ impl App {
                         );
                         self.icons.insert(name, tex);
                     }
-                    self.live = Some(*s);
+                    self.live = Some(Rc::from(s));
                 }
                 Msg::Scan(items) => {
                     self.items = Some(items);
@@ -443,7 +448,7 @@ impl App {
         let every = Duration::from_millis(if self.has_pending() { 200 } else { 1000 });
         if self.status_at.elapsed() >= every {
             self.status_at = Instant::now();
-            self.status = Status::load();
+            self.status = Status::load().map(Rc::new);
             self.overlay_pending();
             self.answer_clicks();
             let now = cfg_mtime();
@@ -610,7 +615,7 @@ impl App {
             self.mode_menu = !self.mode_menu;
         }
         if self.mode_menu {
-            self.mode_popup(ui.ctx(), rect, st.as_ref());
+            self.mode_popup(ui.ctx(), rect, st.as_deref());
         }
     }
 

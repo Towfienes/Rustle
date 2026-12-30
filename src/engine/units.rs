@@ -6,7 +6,7 @@
 //! a game or protected. Orca hosts terminals that run Claude, so the Orca unit stops
 //! where a Claude unit begins: each agent session is judged on its own activity.
 use crate::config::{Config, any_matches};
-use crate::sys::process::{ProcInfo, children_map};
+use crate::sys::process::ProcInfo;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -27,9 +27,8 @@ pub struct Unit {
     pub pids: Vec<u32>,
 }
 
-pub fn build_units(procs: &[ProcInfo], cfg: &Config) -> Vec<Unit> {
+pub fn build_units(procs: &[ProcInfo], cfg: &Config, kids: &HashMap<u32, Vec<u32>>) -> Vec<Unit> {
     let by_pid: HashMap<u32, &ProcInfo> = procs.iter().map(|p| (p.pid, p)).collect();
-    let kids = children_map(procs);
 
     let group_of = |name: &str| {
         cfg.workers
@@ -192,6 +191,7 @@ pub fn tree_children_first(roots: &[u32], procs: &[ProcInfo]) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::process::children_map;
 
     #[test]
     fn a_tree_ends_children_first() {
@@ -235,7 +235,7 @@ mod tests {
             p(41, 40, "chrome"),
         ];
         let cfg = Config::default();
-        let units = build_units(&procs, &cfg);
+        let units = build_units(&procs, &cfg, &children_map(&procs));
         let find = |label: &str| units.iter().find(|u| u.label.contains(label)).unwrap();
 
         let orca = find("Orca");
@@ -259,14 +259,14 @@ mod tests {
             p(11, 10, "robloxplayerbeta"),
             p(12, 10, "discord"),
         ];
-        let units = build_units(&procs, &Config::default());
+        let units = build_units(&procs, &Config::default(), &children_map(&procs));
         assert_eq!(units[0].pids, vec![10]);
     }
 
     #[test]
     fn whole_app_groups_merge_separate_trees() {
         let procs = vec![p(10, 0, "orca"), p(20, 5, "orca"), p(21, 20, "openconsole")];
-        let units = build_units(&procs, &Config::default());
+        let units = build_units(&procs, &Config::default(), &children_map(&procs));
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].roots.len(), 2);
         assert_eq!(units[0].pids.len(), 3);

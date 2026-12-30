@@ -22,6 +22,15 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const HELPER_WAIT: Duration = Duration::from_secs(1);
 const PEEK_MAX: usize = 128;
 
+/// Only a session timestamp. Compare for equality because the tick counter wraps.
+pub fn last_input() -> Option<u32> {
+    let mut info = LASTINPUTINFO {
+        size: size_of::<LASTINPUTINFO>() as u32,
+        time: 0,
+    };
+    (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.time)
+}
+
 /// Is a key being pressed among the queued records? Focus, menu, mouse and window-size events
 /// are the terminal's own business, not someone typing.
 pub fn key_pending(records: &[INPUT_RECORD]) -> bool {
