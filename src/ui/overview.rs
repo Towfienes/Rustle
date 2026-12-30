@@ -19,7 +19,7 @@ const ROWS: usize = 12;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let st = app.live_status().cloned();
-    let resting = st.as_ref().map_or(0, |s| {
+    let resting = st.as_deref().map_or(0, |s| {
         s.units
             .iter()
             .filter(|u| u.phase != Some(Phase::Working))
@@ -51,7 +51,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         return;
     };
 
-    metrics(app, ui, &live, st.as_ref());
+    metrics(app, ui, &live, st.as_deref());
     ui.add_space(14.0);
 
     let side = side_width(ui.available_width(), 300.0);
@@ -62,11 +62,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = gap;
         ui.vertical(|ui| {
             ui.set_width(main_w);
-            processes(app, ui, &live, st.as_ref());
+            processes(app, ui, &live, st.as_deref());
         });
         ui.vertical(|ui| {
             ui.set_width(side - 2.0);
-            side_column(app, ui, st.as_ref());
+            side_column(app, ui, st.as_deref());
         });
     });
 }
@@ -310,15 +310,15 @@ fn processes(app: &mut App, ui: &mut Ui, live: &Snapshot, st: Option<&Status>) {
         let frozen = app
             .table_rect
             .is_some_and(|r| ui.ctx().pointer_hover_pos().is_some_and(|p| r.contains(p)));
-        let items: Vec<(String, f64)> = rows
+        let items: Vec<(&str, f64)> = rows
             .iter()
             .map(|r| {
                 let v = if app.sort_ram { r.ram_mb } else { r.cpu as f64 };
-                (r.name.clone(), v)
+                (r.name.as_str(), v)
             })
             .collect();
         let threshold = if app.sort_ram { 0.10 } else { 0.5 };
-        let order: Vec<String> = app.table_order.update(&items, threshold, frozen).to_vec();
+        let order = app.table_order.update(&items, threshold, frozen);
         let shown: Vec<&AppRow> = order
             .iter()
             .filter_map(|k| rows.iter().find(|r| &r.name == k).copied())

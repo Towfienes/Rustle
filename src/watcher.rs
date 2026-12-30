@@ -106,15 +106,18 @@ pub fn run() {
     let mut checking = None;
 
     let mut next = Instant::now();
+    let mut next_console = next;
     let mut opened_at = None;
     let mut why = "the stop signal (Rustle --restore)";
     'outer: loop {
-        let mut wait = next.saturating_duration_since(Instant::now());
-        if session.has_sleepers() {
-            // asleep agents wake the moment their terminal gets input
-            wait = wait.min(Duration::from_millis(500));
-        }
-        let wait = wait.as_millis() as u32;
+        // Tray messages must not consume the four half-second polls after a peek.
+        let deadline = if session.has_sleepers() {
+            next.min(next_console)
+        } else {
+            next
+        };
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let wait = wait.as_micros().div_ceil(1000).min(u32::MAX as u128 - 1) as u32;
         let r = unsafe { MsgWaitForMultipleObjects(2, handles.as_ptr(), 0, wait, QS_ALLINPUT) };
         if r == WAIT_OBJECT_0 {
             break;
@@ -159,8 +162,11 @@ pub fn run() {
                 }
             }
         }
-        if session.has_sleepers() && session.poll_consoles() {
-            next = Instant::now();
+        if session.has_sleepers() && Instant::now() >= next_console {
+            if session.poll_consoles() {
+                next = Instant::now();
+            }
+            next_console = Instant::now() + Duration::from_millis(500);
         }
         if Instant::now() >= next {
             next = Instant::now() + tick;

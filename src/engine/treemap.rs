@@ -122,23 +122,36 @@ pub struct StableOrder {
 
 impl StableOrder {
     /// `items` are (key, value). Returns the keys in display order.
-    pub fn update(&mut self, items: &[(String, f64)], threshold: f64, frozen: bool) -> &[String] {
-        let value = |k: &str| items.iter().find(|(x, _)| x == k).map(|(_, v)| *v);
-        self.keys.retain(|k| value(k).is_some());
-        for (k, v) in items {
-            if self.keys.contains(k) {
+    pub fn update(&mut self, items: &[(&str, f64)], threshold: f64, frozen: bool) -> &[String] {
+        // Index once per frame instead of scanning the entire process table for every row.
+        let mut values: std::collections::HashMap<_, _> = items
+            .iter()
+            .map(|&(key, value)| (key, (value, false)))
+            .collect();
+        self.keys.retain(|k| {
+            if let Some((_, present)) = values.get_mut(k.as_str()) {
+                *present = true;
+                true
+            } else {
+                false
+            }
+        });
+        for &(k, v) in items {
+            let (_, present) = values.get_mut(k).unwrap();
+            if *present {
                 continue;
             }
+            *present = true;
             // newcomers go where their size puts them (at the end while frozen)
             let at = if frozen {
                 self.keys.len()
             } else {
                 self.keys
                     .iter()
-                    .position(|x| value(x).unwrap_or(0.0) < *v)
+                    .position(|x| values[x.as_str()].0 < v)
                     .unwrap_or(self.keys.len())
             };
-            self.keys.insert(at, k.clone());
+            self.keys.insert(at, k.to_owned());
         }
         if frozen {
             return &self.keys;
@@ -146,8 +159,8 @@ impl StableOrder {
         // bubble only clear overtakes, one pass per update: calm, never a full reshuffle
         for i in 1..self.keys.len() {
             let (prev, cur) = (
-                value(&self.keys[i - 1]).unwrap_or(0.0),
-                value(&self.keys[i]).unwrap_or(0.0),
+                values[self.keys[i - 1].as_str()].0,
+                values[self.keys[i].as_str()].0,
             );
             if cur > prev * (1.0 + threshold) {
                 self.keys.swap(i - 1, i);
@@ -202,45 +215,32 @@ mod tests {
         assert!((rs[1].area() - BOX.area()).abs() < 1.0);
     }
 
-    fn items(v: &[(&str, f64)]) -> Vec<(String, f64)> {
-        v.iter().map(|(k, x)| (k.to_string(), *x)).collect()
-    }
-
     #[test]
     fn order_holds_until_a_clear_overtake() {
         let mut o = StableOrder::default();
         let t = 0.15;
-        assert_eq!(
-            o.update(&items(&[("a", 10.0), ("b", 9.0)]), t, false),
-            ["a", "b"]
-        );
+        assert_eq!(o.update(&[("a", 10.0), ("b", 9.0)], t, false), ["a", "b"]);
         // b is now a little bigger: stays put
-        assert_eq!(
-            o.update(&items(&[("a", 10.0), ("b", 11.0)]), t, false),
-            ["a", "b"]
-        );
+        assert_eq!(o.update(&[("a", 10.0), ("b", 11.0)], t, false), ["a", "b"]);
         // b is 20% bigger: it overtakes
-        assert_eq!(
-            o.update(&items(&[("a", 10.0), ("b", 12.0)]), t, false),
-            ["b", "a"]
-        );
+        assert_eq!(o.update(&[("a", 10.0), ("b", 12.0)], t, false), ["b", "a"]);
     }
 
     #[test]
     fn newcomers_slot_in_and_leavers_close_the_gap() {
         let mut o = StableOrder::default();
         let t = 0.15;
-        o.update(&items(&[("a", 30.0), ("b", 20.0), ("c", 10.0)]), t, false);
+        o.update(&[("a", 30.0), ("b", 20.0), ("c", 10.0)], t, false);
         assert_eq!(
             o.update(
-                &items(&[("a", 30.0), ("b", 20.0), ("c", 10.0), ("n", 15.0)]),
+                &[("a", 30.0), ("b", 20.0), ("c", 10.0), ("n", 15.0)],
                 t,
                 false
             ),
             ["a", "b", "n", "c"]
         );
         assert_eq!(
-            o.update(&items(&[("a", 30.0), ("n", 15.0), ("c", 10.0)]), t, false),
+            o.update(&[("a", 30.0), ("n", 15.0), ("c", 10.0)], t, false),
             ["a", "n", "c"]
         );
     }
@@ -248,9 +248,9 @@ mod tests {
     #[test]
     fn nothing_moves_while_frozen() {
         let mut o = StableOrder::default();
-        o.update(&items(&[("a", 10.0), ("b", 9.0)]), 0.15, false);
+        o.update(&[("a", 10.0), ("b", 9.0)], 0.15, false);
         assert_eq!(
-            o.update(&items(&[("a", 1.0), ("b", 50.0), ("z", 99.0)]), 0.15, true),
+            o.update(&[("a", 1.0), ("b", 50.0), ("z", 99.0)], 0.15, true),
             ["a", "b", "z"]
         );
     }

@@ -368,7 +368,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ram_bar_card(app, ui, &live, floor, optimized);
     ui.add_space(14.0);
 
-    let tiles = build_tiles(&live, st.as_ref(), &app.cfg);
+    let tiles = build_tiles(&live, st.as_deref(), &app.cfg);
     let side = if app.mem_selected.is_some() {
         side_width(ui.available_width(), 300.0)
     } else {
@@ -467,10 +467,13 @@ fn ram_bar_card(
         p.rect_filled(rect, 7.0, SURFACE_HI);
         let mut x = rect.left();
         for (i, (_, gb, color)) in parts.iter().enumerate() {
-            let w = (gb / total) as f32 * rect.width();
-            let target =
-                ui.ctx()
-                    .animate_value_with_time(ui.scope_id().with(("ram-part", i)), w, 0.3);
+            let fraction = (gb / total) as f32;
+            let share = ui.ctx().animate_value_with_time(
+                ui.scope_id().with(("ram-part", i)),
+                fraction,
+                0.3,
+            );
+            let target = (share * rect.width()).min((rect.right() - x).max(0.0));
             if target > 0.5 {
                 let r = Rect::from_min_size(pos2(x, rect.top()), vec2(target, rect.height()));
                 p.rect_filled(r, 7.0, *color);
@@ -478,13 +481,17 @@ fn ram_bar_card(
             x += target;
         }
         // the floor: below this much free memory, idle apps are trimmed
-        let fx = rect.right() - (floor_gb / total) as f32 * rect.width();
+        let fx = rect.right() - (floor_gb / total).clamp(0.0, 1.0) as f32 * rect.width();
         p.line_segment(
             [pos2(fx, rect.top() - 5.0), pos2(fx, rect.bottom() + 5.0)],
             Stroke::new(1.5, TEXT),
         );
+        let inset = 38.0_f32.min(rect.width() * 0.5);
         p.text(
-            pos2(fx, rect.bottom() + 8.0),
+            pos2(
+                fx.max(rect.left() + inset).min(rect.right() - inset),
+                rect.bottom() + 8.0,
+            ),
             Align2::CENTER_TOP,
             format!("floor {floor_gb:.0} GB"),
             FontId::new(11.0, FontFamily::Proportional),
@@ -526,17 +533,19 @@ fn ram_bar_card(
             ui.ctx().request_repaint();
         }
         ui.add_space(22.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (label, gb, color) in parts {
-                let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                ui.painter().rect_filled(r, 3.0, color);
-                ui.label(RichText::new(label).size(12.5).color(DIM));
-                ui.label(
-                    RichText::new(format!("{gb:.1} GB"))
-                        .size(12.5)
-                        .family(medium()),
-                );
-                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                    ui.painter().rect_filled(r, 3.0, color);
+                    ui.label(RichText::new(label).size(12.5).color(DIM));
+                    ui.label(
+                        RichText::new(format!("{gb:.1} GB"))
+                            .size(12.5)
+                            .family(medium()),
+                    );
+                    ui.add_space(14.0);
+                });
             }
         });
         if let (Some(o), Some(at)) = (&result, result_age) {
@@ -697,14 +706,14 @@ fn shelves_card(app: &mut App, ui: &mut Ui, tiles: &[Tile]) {
 
         let awake_n = tiles.iter().filter(|t| !asleep(t.state)).count();
         let asleep_n = tiles.len() - awake_n;
-        let height = SHELF_HEAD * 2.0 + ROW * tiles.len().max(1) as f32 + 6.0;
+        let height = SHELF_HEAD * 2.0 + ROW * (awake_n.max(1) + asleep_n) as f32 + 6.0;
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let frozen = ui
             .ctx()
             .pointer_hover_pos()
             .is_some_and(|p| area.contains(p));
-        let items: Vec<(String, f64)> = tiles.iter().map(|t| (t.key.clone(), t.ram_mb)).collect();
-        let order = app.mem_order.update(&items, 0.12, frozen).to_vec();
+        let items: Vec<(&str, f64)> = tiles.iter().map(|t| (t.key.as_str(), t.ram_mb)).collect();
+        let order = app.mem_order.update(&items, 0.12, frozen);
         let max_ram = tiles.iter().map(|t| t.ram_mb).fold(1.0, f64::max);
         let now = ui.input(|i| i.time);
         let ctx = ui.ctx().clone();
@@ -917,7 +926,7 @@ fn paint_row(
     );
     p.rect_filled(bar, 4.0, mix(SURFACE, SURFACE_HI, 0.8));
     let frac = (t.ram_mb / max_ram).clamp(0.0, 1.0) as f32;
-    let w = ctx.animate_value_with_time(id.with("w"), frac * bar.width(), 0.5);
+    let w = ctx.animate_value_with_time(id.with("w"), frac, 0.5) * bar.width();
     // memory just handed back: a ghost of the old length fades out behind the bar
     let (ghost_from, ghost_at) = ctx.data_mut(|d| {
         let slot =

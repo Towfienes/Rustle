@@ -372,7 +372,11 @@ impl Config {
 
 /// Case-insensitive name match with a trailing or leading `*` wildcard.
 pub fn name_matches(pattern: &str, name: &str) -> bool {
-    let p = crate::sys::process::normalize_name(pattern);
+    let pattern = crate::sys::process::exe_stem(pattern);
+    if !pattern.starts_with('*') && !pattern.ends_with('*') {
+        return name.eq_ignore_ascii_case(pattern);
+    }
+    let p = pattern.to_ascii_lowercase();
     let n = name; // already normalized by the snapshot
     match (p.strip_prefix('*'), p.strip_suffix('*')) {
         (Some(rest), _) if rest.ends_with('*') => n.contains(rest.trim_end_matches('*')),
@@ -464,7 +468,9 @@ games = [\"Hades\", \"javaw\", \"Minecraft\"]",
     #[test]
     fn wildcards() {
         assert!(name_matches("Sideloadly*", "sideloadly daemon"));
-        assert!(name_matches("chrome.exe", "chrome"));
+        assert!(name_matches(" Chrome.EXE ", "chrome"));
+        assert!(name_matches("Chrome*.ExE", "chrome-helper"));
+        assert!(name_matches("工具.exe", "工具"));
         assert!(name_matches("*update", "braveupdate"));
         assert!(name_matches("*mumu*", "nemu-mumuplayer"));
         assert!(!name_matches("chrome", "chrome-headless-shell"));

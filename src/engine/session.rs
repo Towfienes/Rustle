@@ -165,6 +165,11 @@ pub struct Session {
     actions: VecDeque<super::ram::ActionResult>,
 }
 
+// Brain marks the victim Trimmed before dispatching Rest followed by Trim in the same tick.
+fn trim_on_rest(manual: bool, asleep: bool, level: RestLevel, phase: Phase) -> bool {
+    manual || (asleep && level != RestLevel::Light && phase != Phase::Trimmed)
+}
+
 struct Console {
     pid: u32,
     /// The agent's frozen root: a process attached to this console, which the host is not.
@@ -197,13 +202,11 @@ fn typed(delta: u64, settling: bool, recent: u8) -> bool {
     !settling && (delta > SURE_CYCLES || (recent & TYPING_WINDOW).count_ones() >= 2)
 }
 
-/// Polls (0.5 s each) after a helper run that only absorb: the attach leaves one burst of
-/// work in the console host, 130-175 K cycles on Orca's OpenConsole, always in the third poll
-/// after the run (measured 70 times). Looking at it as input made every peek cause the next.
+/// Attaching leaves one burst in OpenConsole about a second later. Previously 130-175 K,
+/// now measured up to 332 K. Only widen the allowance if Windows saw no new input.
 const HOLD_POLLS: u8 = 4;
-
-/// More than the residue ever was: work this big in a hold is input, not the attach.
 const RESIDUE_MAX: u64 = 200_000;
+const IDLE_RESIDUE_MAX: u64 = 350_000;
 
 /// What to do with this poll of a sleeping agent's console.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,34 +223,37 @@ enum Look {
 /// 0.08-0.26 M cycles, no different from an idle blip, so the cycle test alone cannot see
 /// it; the queue can. Only when the console did something (an idle one reads 0 in 195 of 196
 /// polls), and never while the last peek's residue is landing. Queued input stays queued,
-/// so a hold only delays: if it saw more than residue (two busy polls, or one over
-/// `RESIDUE_MAX`), one more look follows it.
+/// so two busy polls or one burst above the applicable limit get a follow-up peek.
 #[derive(Default)]
 struct PeekGate {
     hold: u8,
     busy: u8,
-    biggest: u64,
+    input_at_peek: Option<u32>,
     owed: bool,
 }
 
 impl PeekGate {
     /// A helper just ran.
-    fn peeked(&mut self) {
+    fn peeked(&mut self, input: Option<u32>) {
         *self = PeekGate {
             hold: HOLD_POLLS,
+            input_at_peek: input,
             ..PeekGate::default()
         };
     }
 
-    fn poll(&mut self, delta: u64, settling: bool) -> Look {
+    fn poll(&mut self, delta: u64, settling: bool, input: Option<u32>) -> Look {
         if settling {
             return Look::Idle;
         }
         if self.hold > 0 {
             self.hold -= 1;
             self.busy += (delta > 0) as u8;
-            self.biggest = self.biggest.max(delta);
-            self.owed = self.busy >= 2 || self.biggest > RESIDUE_MAX;
+            let idle_burst = matches!(self.hold, 1 | 2)
+                && input.is_some()
+                && input == self.input_at_peek
+                && delta <= IDLE_RESIDUE_MAX;
+            self.owed |= self.busy >= 2 || (delta > RESIDUE_MAX && !idle_burst);
             return Look::Absorb;
         }
         if delta > 0 || std::mem::take(&mut self.owed) {
@@ -619,7 +625,6 @@ impl Session {
                     || p.pid == self.self_pid
                     || front_name.as_deref() == Some(p.name.as_str())
                     || self.boosted_games.contains(&p.pid)
-                    || any_matches(&self.cfg.games, &p.name)
                     || any_matches(&self.cfg.keep_in_ram, &p.name)
                     || super::ram::is_vm_host(&p.name)
                     || self.protected(&p.name))
@@ -636,7 +641,13 @@ impl Session {
         let now = unix_now();
         let (mut n, mut busy, mut learned) = (0, 0, 0);
         let mut trimmed = Vec::new();
+        // Focus may have changed during the one-second CPU sample.
+        let current_front =
+            process::foreground_pid().and_then(|pid| procs.iter().find(|p| p.pid == pid));
         for p in candidates {
+            if current_front.is_some_and(|f| f.name == p.name) {
+                continue;
+            }
             let Some(&(c0, created)) = first.get(&p.pid) else {
                 continue;
             };
@@ -655,7 +666,7 @@ impl Session {
             if ws < TRIM_MIN {
                 continue;
             }
-            if process::trim(p.pid) {
+            if Some(p.pid) != process::foreground_pid() && process::trim(p.pid) {
                 n += 1;
                 trimmed.push(Trimmed {
                     pid: p.pid,
@@ -1153,6 +1164,10 @@ impl Session {
     fn tick_inner(&mut self) -> Option<Notice> {
         let now = self.now();
         let procs = process::snapshot();
+        // A failed snapshot must not discard the consoles needed to wake frozen agents.
+        if procs.is_empty() {
+            return None;
+        }
         let names: HashMap<u32, &str> = procs.iter().map(|p| (p.pid, p.name.as_str())).collect();
 
         // CPU deltas
@@ -1160,7 +1175,8 @@ impl Session {
         self.prev_at = Instant::now();
         let mut cpu: HashMap<u32, f64> = HashMap::new();
         let mut next: HashMap<u32, CpuMark> = HashMap::with_capacity(procs.len());
-        let units = build_units(&procs, &self.cfg);
+        let kids = process::children_map(&procs);
+        let units = build_units(&procs, &self.cfg, &kids);
         for u in &units {
             for &pid in &u.pids {
                 if let Some((c, created)) = process::cpu_cycles(pid) {
@@ -1179,7 +1195,6 @@ impl Session {
 
         // A build/test marker keeps its unit busy while it is new or working: a dev server or
         // watcher idling for hours no longer keeps the agent above it awake.
-        let kids = process::children_map(&procs);
         let now_ms = unix_ms();
         let marker_busy = |pid: u32| -> bool {
             let age = self
@@ -1244,9 +1259,8 @@ impl Session {
         self.consoles.retain(|k, _| units_now.contains_key(k));
         let mut changed = false;
         // an exited process has nothing left to put back: without this the record of a watcher
-        // that runs for weeks keeps every pid it ever rested. An empty snapshot is a failed one,
-        // never a PC without processes: it must not wipe the record of a frozen agent.
-        if !names.is_empty() && self.file.prune_dead(|pid| names.contains_key(&pid)) > 0 {
+        // that runs for weeks keeps every pid it ever rested.
+        if self.file.prune_dead(|pid| names.contains_key(&pid)) > 0 {
             self.file.save();
         }
         for a in actions {
@@ -1278,28 +1292,28 @@ impl Session {
         let mut games = Vec::new();
         for p in &procs {
             let fullscreen = fs_pid == Some(p.pid);
-            // exe paths are looked up once per process
-            let path = self
-                .paths
-                .entry(p.pid)
-                .or_insert_with(|| process::image_path(p.pid))
-                .clone();
             let minecraft = games::is_java(&p.name)
                 && *self.minecraft.entry(p.pid).or_insert_with(|| {
                     process::command_line(p.pid).is_some_and(|c| games::is_minecraft(&c))
                 });
             if !games::is_listed(&p.name, minecraft, &self.cfg.games, &self.cfg.not_games) {
                 let in_front = fg == Some(p.pid) || self.seen_front.contains(&p.pid);
-                if in_front
-                    && let Some(hint) = games::suggest(
-                        &p.name,
-                        path.as_deref(),
-                        minecraft,
-                        fullscreen,
-                        &self.cfg.games,
-                        &self.cfg.not_games,
-                    )
-                {
+                if !in_front {
+                    continue;
+                }
+                // Only foreground candidates need a library path for suggestions.
+                let path = self
+                    .paths
+                    .entry(p.pid)
+                    .or_insert_with(|| process::image_path(p.pid));
+                if let Some(hint) = games::suggest(
+                    &p.name,
+                    path.as_deref(),
+                    minecraft,
+                    fullscreen,
+                    &self.cfg.games,
+                    &self.cfg.not_games,
+                ) {
                     let name = hint.name.clone();
                     let why = hint.reason.reason();
                     if games::add_hint(
@@ -1530,7 +1544,7 @@ impl Session {
         }
         // frozen, it cannot pull its memory back: hand it over now. Pressed by hand: always,
         // and capped so it stays handed back.
-        if manual || (asleep && self.brain.level != RestLevel::Light) {
+        if trim_on_rest(manual, asleep, self.brain.level, self.brain.phase(&k)) {
             for &(pid, ws) in &held {
                 touched |= process::trim(pid);
                 self.cap(pid, ws);
@@ -1613,13 +1627,14 @@ impl Session {
     /// True when one woke (the caller then runs a tick so the status shows it).
     pub fn poll_consoles(&mut self) -> bool {
         let mut woke = Vec::new();
+        let input = console::last_input();
         for (k, c) in &mut self.consoles {
             match process::cpu_cycles(c.pid) {
                 Some((cy, created)) if created == c.created => {
                     let settling = std::time::Instant::now() < c.settles;
                     let delta = cy.saturating_sub(c.cycles);
                     c.cycles = cy;
-                    let look = c.gate.poll(delta, settling);
+                    let look = c.gate.poll(delta, settling, input);
                     // a peek's residue is not typing, so it never counts toward `recent`
                     let work = look != Look::Absorb && delta > WAKE_CYCLES;
                     c.recent = (c.recent << 1) | work as u8;
@@ -1633,7 +1648,7 @@ impl Session {
                         if let Some((cy, _)) = process::cpu_cycles(c.pid) {
                             c.cycles = cy;
                         }
-                        c.gate.peeked();
+                        c.gate.peeked(input);
                     }
                 }
                 // its terminal closed: never leave the agent frozen
@@ -2062,26 +2077,74 @@ mod settle_tests {
 
     /// Feeds each delta (cycles per poll, none settling) to the gate and returns what it decided.
     fn looks(gate: &mut PeekGate, deltas: &[u64]) -> Vec<Look> {
-        deltas.iter().map(|d| gate.poll(*d, false)).collect()
+        deltas.iter().map(|d| gate.poll(*d, false, None)).collect()
     }
 
     #[test]
     fn the_queue_is_only_looked_at_when_the_console_did_something() {
         let mut g = PeekGate::default();
-        assert_eq!(g.poll(0, false), Look::Idle, "an idle console: no helper");
         assert_eq!(
-            g.poll(5_000_000, true),
+            g.poll(0, false, None),
+            Look::Idle,
+            "an idle console: no helper"
+        );
+        assert_eq!(
+            g.poll(5_000_000, true, None),
             Look::Idle,
             "draining the last frame"
         );
-        assert_eq!(g.poll(80_000, false), Look::Peek, "a key to a frozen agent");
+        assert_eq!(
+            g.poll(80_000, false, None),
+            Look::Peek,
+            "a key to a frozen agent"
+        );
+    }
+
+    #[test]
+    fn a_scheduled_trim_and_rest_never_trim_twice() {
+        assert!(!trim_on_rest(false, true, RestLevel::Deep, Phase::Trimmed));
+        assert!(trim_on_rest(false, true, RestLevel::Deep, Phase::Resting));
+        assert!(trim_on_rest(true, false, RestLevel::Light, Phase::Resting));
+        assert!(!trim_on_rest(false, true, RestLevel::Light, Phase::Resting));
+    }
+
+    #[test]
+    fn a_larger_idle_console_burst_does_not_chain_helpers() {
+        let mut g = PeekGate::default();
+        for (input, expected) in [
+            (Some(7), Look::Idle),
+            (Some(8), Look::Peek),
+            (None, Look::Peek),
+        ] {
+            g.peeked(Some(7));
+            for delta in [0, 332_000, 0, 0] {
+                assert_eq!(g.poll(delta, false, input), Look::Absorb);
+            }
+            assert_eq!(g.poll(0, false, input), expected);
+        }
+    }
+
+    #[test]
+    fn only_one_idle_burst_near_one_second_can_be_residue() {
+        for deltas in [
+            [332_000, 0, 0, 0],
+            [0, 0, 390_000, 0],
+            [0, 270_000, 80_000, 0],
+        ] {
+            let mut g = PeekGate::default();
+            g.peeked(Some(1));
+            for delta in deltas {
+                g.poll(delta, false, Some(1));
+            }
+            assert_eq!(g.poll(0, false, Some(1)), Look::Peek);
+        }
     }
 
     #[test]
     fn a_peeks_residue_does_not_cause_the_next_peek() {
         // measured on Orca: one 130-175 K burst, third poll after the helper
         let mut g = PeekGate::default();
-        g.peeked();
+        g.peeked(None);
         let l = looks(&mut g, &[0, 0, 175_000, 0, 0, 0]);
         assert_eq!(l[..4], [Look::Absorb; 4]);
         assert!(l[4..].iter().all(|x| *x == Look::Idle), "nothing owed");
@@ -2090,26 +2153,26 @@ mod settle_tests {
     #[test]
     fn input_during_a_hold_is_looked_at_once_the_hold_ends() {
         let mut g = PeekGate::default();
-        g.peeked();
+        g.peeked(None);
         // a paste lands with the residue
         let l = looks(&mut g, &[0, 0, 420_000, 0, 0]);
         assert_eq!(l[4], Look::Peek);
         // a key in a quiet slot, plus the residue
-        g.peeked();
+        g.peeked(None);
         let l = looks(&mut g, &[90_000, 0, 140_000, 0, 0]);
         assert_eq!(l[4], Look::Peek);
         // and only once
-        g.peeked();
+        g.peeked(None);
         looks(&mut g, &[0, 0, 0, 0]);
-        assert_eq!(g.poll(0, false), Look::Idle);
+        assert_eq!(g.poll(0, false, None), Look::Idle);
     }
 
     #[test]
     fn a_hold_does_not_hide_later_console_work() {
         let mut g = PeekGate::default();
-        g.peeked();
+        g.peeked(None);
         looks(&mut g, &[0, 0, 150_000, 0]);
-        assert_eq!(g.poll(130_000, false), Look::Peek);
+        assert_eq!(g.poll(130_000, false, None), Look::Peek);
     }
 
     #[test]

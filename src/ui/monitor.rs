@@ -309,10 +309,9 @@ impl Sampler {
         let (cpu, mem) = self.totals();
         let gpu = self.gpu.as_mut().map(|g| g.sample());
         let procs = process::snapshot();
-        self.paths
-            .retain(|pid, _| procs.iter().any(|p| p.pid == *pid));
-        self.minecraft
-            .retain(|pid, _| procs.iter().any(|p| p.pid == *pid));
+        let alive: std::collections::HashSet<_> = procs.iter().map(|p| p.pid).collect();
+        self.paths.retain(|pid, _| alive.contains(pid));
+        self.minecraft.retain(|pid, _| alive.contains(pid));
         let mut next = HashMap::with_capacity(procs.len());
         let mut groups: HashMap<String, AppRow> = HashMap::new();
         let mut compressed = 0.0;
@@ -342,8 +341,7 @@ impl Sampler {
             let path = self
                 .paths
                 .entry(p.pid)
-                .or_insert_with(|| process::image_path(p.pid))
-                .clone();
+                .or_insert_with(|| process::image_path(p.pid));
             let row = groups.entry(key.clone()).or_insert_with(|| AppRow {
                 display: display_name(&key),
                 kind: kind_of(&key, path.as_deref(), &self.cfg),
@@ -390,8 +388,8 @@ impl Sampler {
                 let icon = a
                     .procs
                     .iter()
-                    .find_map(|p| self.paths.get(&p.pid).cloned().flatten())
-                    .and_then(|path| crate::sys::icons::exe_icon(&path));
+                    .find_map(|p| self.paths.get(&p.pid)?.as_deref())
+                    .and_then(crate::sys::icons::exe_icon);
                 if let Some(px) = icon {
                     new_icons.push((a.name.clone(), px));
                 }

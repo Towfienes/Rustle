@@ -41,13 +41,17 @@ pub fn snapshot() -> Vec<ProcInfo> {
     out
 }
 
-/// "Chrome.EXE" -> "chrome". Config entries go through the same function.
+/// Share extension handling with config matches, which need no lowercase copy for exact names.
+pub fn exe_stem(s: &str) -> &str {
+    let s = s.trim();
+    match s.rsplit_once('.') {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("exe") => stem,
+        _ => s,
+    }
+}
+
 pub fn normalize_name(s: &str) -> String {
-    let lower = s.trim().to_ascii_lowercase();
-    lower
-        .strip_suffix(".exe")
-        .map(str::to_owned)
-        .unwrap_or(lower)
+    exe_stem(s).to_ascii_lowercase()
 }
 
 fn open(pid: u32, access: u32) -> Option<Handle> {
